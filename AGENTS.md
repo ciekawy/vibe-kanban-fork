@@ -31,7 +31,7 @@ Do not manually edit shared/remote-types.ts, instead edit crates/remote/src/bin/
 - Backend (watch): `pnpm run backend:dev:watch`
 - Web app (dev): `pnpm run local-web:dev`
 - Type checks: `pnpm run check` (frontend + all backend Rust workspaces) and `pnpm run backend:check` (all backend Rust workspaces, including `crates/remote`)
-- Rust tests: `cargo test --workspace`
+- Rust tests: `cargo test -p <crate-name>` (targeted; see Testing Guidelines)
 - Generate TS types from Rust: `pnpm run generate-types` (or `generate-types:check` in CI)
 - Prepare SQLx (offline): `pnpm run prepare-db`
 - Prepare SQLx (remote package, postgres): `pnpm run remote:prepare-db`
@@ -48,8 +48,9 @@ Do not manually edit shared/remote-types.ts, instead edit crates/remote/src/bin/
 - Keep functions small, add `Debug`/`Serialize`/`Deserialize` where useful.
 
 ## Testing Guidelines
-- Rust: prefer unit tests alongside code (`#[cfg(test)]`), run `cargo test --workspace`. Add tests for new logic and edge cases.
+- Rust: prefer unit tests alongside code (`#[cfg(test)]`). Run only the crate(s) you changed — e.g., `cargo test -p executors` — **not** `cargo test --workspace`. The full workspace test suite takes 15–30 min and uses ~20 GB of disk; avoid it unless explicitly asked.
 - Web app: ensure `pnpm run check` and `pnpm run lint` pass. If adding runtime logic, include lightweight tests (e.g., Vitest) in the same directory.
+- If Rust build artifacts are causing disk pressure, run `cargo clean` after large test/build sessions to recover space. (Don't do this routinely after every targeted run — it discards the incremental cache and forces a full rebuild next time.)
 
 ## Security & Config Tips
 - Use `.env` for local overrides; never commit secrets. Key envs: `FRONTEND_PORT`, `BACKEND_PORT`, `HOST` 

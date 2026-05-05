@@ -40,7 +40,7 @@ Contributors are expected to follow the project's coding standards throughout th
 
 ### Testing
 
-- **Rust**: Add unit tests alongside code using `#[cfg(test)]`. Run `cargo test --workspace` to verify.
+- **Rust**: Add unit tests alongside code using `#[cfg(test)]`. For local iteration, run `cargo test -p <crate>` for the crate(s) you changed; CI runs the full workspace.
 - **TypeScript**: Ensure `pnpm run check` and `pnpm run lint` pass. Include lightweight tests (e.g., Vitest) for new runtime logic.
 - All CI checks must pass before a pull request can be merged.
 

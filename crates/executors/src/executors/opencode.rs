@@ -277,6 +277,15 @@ impl Opencode {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     provider_id: Some(provider_id.to_string()),
+                    // 1M-context selection for Anthropic models is intentionally
+                    // not advertised here. The Claude executor encodes it via a
+                    // `model[1m]` suffix on the CLI `--model` arg, but OpenCode
+                    // has no equivalent encoding in its `provider/model`+variant
+                    // request shape, and `apply_overrides` does not consume
+                    // `context_variant_id`. Exposing variants without runtime
+                    // plumbing would be a no-op selector. Wire-up tracked
+                    // separately; do not add `context_variants` here until the
+                    // execution path exists end-to-end.
                     context_variants: vec![],
                     reasoning_options,
                 }
@@ -372,10 +381,103 @@ fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscovered
     use crate::{
         executor_discovery::ExecutorDiscoveredOptions, model_selector::ModelSelectorConfig,
     };
+
+    // Effort tiers shared with the Claude executor (low/medium/high/max).
+    let claude_effort_options =
+        ReasoningOption::from_names(["low", "medium", "high", "max"].map(String::from));
+
+    // GPT-5.x reasoning tiers — mirrors the Codex executor's xhigh set.
+    let codex_xhigh_reasoning_options =
+        ReasoningOption::from_names(["low", "medium", "high", "xhigh"].map(String::from));
+
     ExecutorDiscoveredOptions {
         model_selector: ModelSelectorConfig {
-            providers: vec![],
-            models: vec![],
+            // Seed the providers alongside the seeded models below. Without
+            // this, the frontend (`packages/web-core/src/shared/lib/modelSelector.ts`)
+            // sees `hasProviders=false` and persists model selections as bare
+            // ids — which the OpenCode SDK's `parse_model` then turns into
+            // `ModelSpec { provider_id: <bare id>, model_id: "" }`, an invalid
+            // request payload. Pairing the seeded models with their providers
+            // keeps the loading-state / fallback UX consistent with what
+            // dynamic discovery produces.
+            providers: vec![
+                ModelProvider {
+                    id: "anthropic".to_string(),
+                    name: "Anthropic".to_string(),
+                },
+                ModelProvider {
+                    id: "openai".to_string(),
+                    name: "OpenAI".to_string(),
+                },
+                ModelProvider {
+                    id: "google".to_string(),
+                    name: "Google".to_string(),
+                },
+            ],
+            // Seed the latest models so they show up during discovery (loading
+            // state) and as a graceful fallback when the OpenCode server is
+            // unavailable. Successful discovery replaces this list with what
+            // the configured providers actually expose.
+            models: vec![
+                ModelInfo {
+                    id: "claude-opus-4-7".to_string(),
+                    name: "Claude Opus 4.7".to_string(),
+                    provider_id: Some("anthropic".to_string()),
+                    // 1M context selection is intentionally NOT advertised
+                    // (see `transform_models` for the rationale).
+                    context_variants: vec![],
+                    reasoning_options: claude_effort_options,
+                },
+                // VIB-62 (Codex) landed `gpt-5.5` as the canonical id for "GPT 5.5".
+                // Keep this in sync with codex.rs.
+                ModelInfo {
+                    id: "gpt-5.5".to_string(),
+                    name: "GPT-5.5".to_string(),
+                    provider_id: Some("openai".to_string()),
+                    context_variants: vec![],
+                    reasoning_options: codex_xhigh_reasoning_options,
+                },
+                // Latest Gemini models (per the user-requested OpenCode-side
+                // refresh; the Gemini *CLI* executor is updated separately —
+                // see VK issue f415ba48-4875-416a-9f67-4f5749060d02).
+                //
+                // Provider id is `google` for the direct Gemini API; OpenCode
+                // users on Vertex (`google-vertex`) will get their list from
+                // dynamic discovery.
+                //
+                // Only the Gemini 3.1-tier ids that are currently documented
+                // on https://ai.google.dev/gemini-api/docs/models are seeded.
+                // Notably:
+                //   - `gemini-3.1-flash` (without -preview) does not exist;
+                //     the actual id is `gemini-3.1-flash-preview`.
+                //   - `gemini-3-pro-preview` was shut down 2026-03-09.
+                //   - `gemini-3-flash-preview` is no longer separately
+                //     documented (subsumed by `gemini-3.1-flash-preview`).
+                // Audio (`*-flash-live-preview`), TTS (`*-flash-tts-preview`)
+                // and image (`*-flash-image-preview`) variants are out of
+                // scope for a coding-agent picker.
+                ModelInfo {
+                    id: "gemini-3.1-pro-preview".to_string(),
+                    name: "Gemini 3.1 Pro Preview".to_string(),
+                    provider_id: Some("google".to_string()),
+                    context_variants: vec![],
+                    reasoning_options: vec![],
+                },
+                ModelInfo {
+                    id: "gemini-3.1-flash-preview".to_string(),
+                    name: "Gemini 3.1 Flash Preview".to_string(),
+                    provider_id: Some("google".to_string()),
+                    context_variants: vec![],
+                    reasoning_options: vec![],
+                },
+                ModelInfo {
+                    id: "gemini-3.1-flash-lite-preview".to_string(),
+                    name: "Gemini 3.1 Flash-Lite Preview".to_string(),
+                    provider_id: Some("google".to_string()),
+                    context_variants: vec![],
+                    reasoning_options: vec![],
+                },
+            ],
             default_model: None,
             agents: vec![],
             permissions: vec![PermissionPolicy::Auto, PermissionPolicy::Supervised],
@@ -821,4 +923,149 @@ fn merge_compaction_config(existing_json: Option<&str>) -> String {
     config.insert("compaction".to_string(), Value::Object(compaction));
 
     serde_json::to_string(&config).unwrap_or_else(|_| r#"{"compaction":{"auto":true}}"#.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn make_provider_model(id: &str, name: &str) -> ProviderModelInfo {
+        ProviderModelInfo {
+            id: id.to_string(),
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn transform_models_does_not_advertise_context_variants() {
+        // Until OpenCode's runtime can actually consume a context-window
+        // selection (apply_overrides / get_preset_options / spawn-side
+        // encoding), advertising variants would be a no-op selector. Guard
+        // against accidentally re-introducing it.
+        let executor = Opencode {
+            append_prompt: AppendPrompt::default(),
+            model: None,
+            variant: None,
+            agent: None,
+            auto_approve: true,
+            auto_compact: true,
+            cmd: CmdOverrides::default(),
+            approvals: None,
+        };
+
+        let mut models = HashMap::new();
+        models.insert(
+            "claude-opus-4-7-20251102".to_string(),
+            make_provider_model("claude-opus-4-7-20251102", "Claude Opus 4.7"),
+        );
+        models.insert(
+            "claude-haiku-4-5-20251001".to_string(),
+            make_provider_model("claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
+        );
+
+        let transformed = executor.transform_models(&models, "anthropic");
+
+        for m in &transformed {
+            assert!(
+                m.context_variants.is_empty(),
+                "OpenCode must not advertise context_variants until runtime supports them (model: {})",
+                m.id
+            );
+            assert_eq!(m.provider_id.as_deref(), Some("anthropic"));
+        }
+    }
+
+    #[test]
+    fn default_options_seed_providers_for_every_seeded_model() {
+        // Frontend `parseModelId` (modelSelector.ts) only emits the
+        // `provider/model` form when `hasProviders=true`. If we seed models
+        // without their providers, picking one during the loading state
+        // produces a bare model id that the backend's `parse_model` then
+        // turns into an invalid request payload (model_id="").
+        let options = default_discovered_options();
+        let provider_ids: std::collections::HashSet<&str> = options
+            .model_selector
+            .providers
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+
+        for model in &options.model_selector.models {
+            let provider = model
+                .provider_id
+                .as_deref()
+                .unwrap_or_else(|| panic!("seeded model `{}` is missing provider_id", model.id));
+            assert!(
+                provider_ids.contains(provider),
+                "seeded model `{}` references provider `{}` which is not in the seeded providers list",
+                model.id,
+                provider
+            );
+            assert!(
+                model.context_variants.is_empty(),
+                "seeded model `{}` should not advertise context_variants (no runtime support yet)",
+                model.id
+            );
+        }
+    }
+
+    #[test]
+    fn default_options_seed_opus_4_7_and_gpt_5_5_and_gemini() {
+        let options = default_discovered_options();
+        let models = &options.model_selector.models;
+
+        let opus = models
+            .iter()
+            .find(|m| m.id == "claude-opus-4-7")
+            .expect("Opus 4.7 should be seeded in default discovered options");
+        assert_eq!(opus.provider_id.as_deref(), Some("anthropic"));
+
+        let gpt = models
+            .iter()
+            .find(|m| m.id == "gpt-5.5")
+            .expect("GPT 5.5 (id `gpt-5.5`) should be seeded in default discovered options");
+        assert_eq!(gpt.name, "GPT-5.5");
+        assert_eq!(gpt.provider_id.as_deref(), Some("openai"));
+        assert!(
+            gpt.reasoning_options.iter().any(|r| r.id == "xhigh"),
+            "GPT 5.5 must expose the xhigh reasoning tier (Codex parity)"
+        );
+
+        // Gemini parity (the Gemini *CLI* executor is updated separately).
+        // Only currently-documented direct-API ids are seeded — `gemini-3.1-flash`
+        // (without -preview) does not exist, `gemini-3-pro-preview` was shut
+        // down 2026-03-09, and `gemini-3-flash-preview` is no longer separately
+        // documented.
+        let expected_gemini = [
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-flash-preview",
+            "gemini-3.1-flash-lite-preview",
+        ];
+        for expected in expected_gemini {
+            let gemini = models
+                .iter()
+                .find(|m| m.id == expected)
+                .unwrap_or_else(|| panic!("Gemini model `{expected}` should be seeded"));
+            assert_eq!(
+                gemini.provider_id.as_deref(),
+                Some("google"),
+                "Gemini model `{expected}` must point at the `google` provider"
+            );
+        }
+
+        // Negative guard: do NOT re-introduce the shut-down or non-existent ids.
+        for forbidden in [
+            "gemini-3.1-flash",     // never existed; correct id is `-preview`
+            "gemini-3-pro-preview", // shut down 2026-03-09
+            "gemini-3-flash-preview",
+        ] {
+            assert!(
+                !models.iter().any(|m| m.id == forbidden),
+                "Gemini model `{forbidden}` must not be seeded — it is unavailable on the direct Google API"
+            );
+        }
+    }
 }

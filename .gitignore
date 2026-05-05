@@ -95,3 +95,7 @@ vibe-kanban-cloud/
 *.ts.net.key
 Caddyfile
 Caddyfile.dev
+
+# Claude Code per-developer / runtime state
+.claude/settings.local.json
+.claude/worktrees/

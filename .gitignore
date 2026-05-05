@@ -95,7 +95,3 @@ vibe-kanban-cloud/
 *.ts.net.key
 Caddyfile
 Caddyfile.dev
-
-
-# HoliCode framework state (local only)
-.holicode/

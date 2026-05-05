@@ -1,5 +1,5 @@
 {
-  "name": "vibe-kanban",
+  "name": "@ciekawy/vibe-kanban",
   "private": false,
   "version": "0.1.35",
   "main": "index.js",
@@ -11,15 +11,15 @@
     "check": "tsc --noEmit -p tsconfig.json"
   },
   "keywords": [],
-  "author": "bloop",
+  "author": "ciekawy",
   "repository": {
     "type": "git",
-    "url": "https://github.com/BloopAI/vibe-kanban"
+    "url": "https://github.com/ciekawy/vibe-kanban"
   },
   "engines": {
     "node": ">=20.19.0"
   },
-  "license": "",
+  "license": "Apache-2.0",
   "description": "NPX wrapper around vibe-kanban and vibe-kanban-mcp",
   "devDependencies": {
     "esbuild": "^0.27.2"

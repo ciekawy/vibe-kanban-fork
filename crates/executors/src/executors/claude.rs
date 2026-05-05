@@ -178,7 +178,15 @@ impl ClaudeCode {
         if let Some(model) = &self.model {
             builder = builder.extend_params(["--model", model]);
         }
-        if let Some(effort) = &self.effort {
+        // Default to high effort for models that support reasoning, so thinking blocks are
+        // always produced even when the user hasn't explicitly picked a reasoning level
+        // (e.g. custom agent profiles that don't surface a reasoning selector).
+        let effective_effort = self.effort.clone().or_else(|| {
+            let model_id = self.model.as_deref().unwrap_or("opus");
+            let supports = model_id.contains("opus") || model_id.contains("sonnet");
+            supports.then_some(ClaudeEffort::High)
+        });
+        if let Some(effort) = &effective_effort {
             builder = builder.extend_params(["--effort", effort.as_ref()]);
         }
         if let Some(agent) = &self.agent {

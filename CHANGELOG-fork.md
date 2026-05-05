@@ -14,6 +14,29 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+### Added
+
+- **Opus 4.7 support** in the Claude executor, including a 1M-context variant
+  selectable independently from the model (VIB-46 TASK-1).
+- **`context_variant_id` field** on `ExecutorConfig` with a backwards-compatible
+  deserialiser: legacy stored configs using `model_id = "opus[1m]"` are
+  automatically split into `model_id = "opus"` + `context_variant_id = "1m"` on
+  read (VIB-46 TASK-2).
+- **Frontend context-window selector** — model picker and context-size picker are
+  now independent controls in the executor config UI (VIB-46 TASK-4).
+- **GPT 5.5** (`gpt-5.5`) added to the Codex/OpenAI executor (VIB-62).
+- **OpenCode executor parity**: Opus 4.7 (with 1M variant), GPT 5.5, and
+  normalised CoT/thinking entry handling (VIB-63).
+- **Fork release pipeline**: scoped npm package `@ciekawy/vibe-kanban`,
+  `release-fork.yml` GitHub Actions workflow (publish on `vX.Y.Z` tag),
+  `release-fork.sh` version-bump helper, and `extract-changelog.sh` (VIB-60).
+- Minimum Rust dev environment: `cargo check --workspace`, `cargo test
+  --workspace`, and `pnpm run check` now work in Coder workspaces (VIB-74).
+
+### Changed
+
+- npm package name: `vibe-kanban` → `@ciekawy/vibe-kanban`.
+
 ## [0.1.35-fork.0] - 2026-05-05
 
 Inaugural fork release entry. Forked from upstream `0.1.35`. No functional

@@ -35,7 +35,7 @@
 | deno | latest | alternative JS/TS runtime; per-user install to `~/.deno/bin` |
 | `github-app-gh-auth` | bundled script | `/usr/local/bin/github-app-gh-auth` — mints GitHub App installation token → `gh auth login`. Reads `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_B64` from env. |
 | System tools | `curl wget git jq socat ripgrep fd-find unzip less lsof tini iputils-ping` | standard toolbox |
-| Build deps (`VK_SOURCE=source` only) | `build-essential pkg-config libssl-dev libclang-dev clang libsqlite3-dev mold libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev` | required for `cargo check --workspace` / `cargo test --workspace` (Tauri workspace member pulls in GTK/WebKit/AppIndicator/SVG); `mold` is the user-configured linker. Rust toolchain installed inline during source-mode VK build, then removed. See `.holicode/state/techContext.md` "Coder Workspace Setup" for canonical list. |
+| Build deps (transient) | `pkg-config libssl-dev libclang-dev clang libsqlite3-dev zip` | kept for source builds; Rust toolchain removed post-build |
 
 **User**: `coder` (uid 1000, `NOPASSWD` sudo)
 **Entrypoint**: `tini -g --` (proper PID 1 / zombie reaping)

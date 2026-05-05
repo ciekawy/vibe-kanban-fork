@@ -16,6 +16,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib/git.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/json.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/compat.sh" # For cross-platform commands
 
+# Logging compatibility — common.sh exports info/warn/err
+log_info() { info "$@"; }
+log_warn() { warn "$@"; }
+
 # --- Functions ---
 
 # Function to determine release type (major, minor, patch) based on conventional commits
@@ -96,53 +100,83 @@ generate_changelog() {
     local next_version=$2
     local changelog_file="CHANGELOG.md"
     local temp_changelog_file=$(mktemp)
+    local changelog_version=${next_version#v}
 
     log_info "Generating changelog for ${next_version} since ${last_tag}..."
-    
-    # Generate changelog header
-    echo "# Changelog for ${next_version}" > "${temp_changelog_file}"
+
+    # Build the release section (bare SemVer per Keep a Changelog convention)
+    echo "## [${changelog_version}] - $(date +%Y-%m-%d)" > "${temp_changelog_file}"
     echo "" >> "${temp_changelog_file}"
-    echo "## [${next_version}] - $(date +%Y-%m-%d)" >> "${temp_changelog_file}"
-    echo "" >> "${temp_changelog_file}"
-    
-    # Group commits by type
+
     log_info "Adding Features to changelog..."
     echo "### Features" >> "${temp_changelog_file}"
     git log "${last_tag}"..HEAD --grep="^feat" --pretty=format:"- %s (%h)" >> "${temp_changelog_file}"
     echo -e "\n" >> "${temp_changelog_file}"
-    
+
     log_info "Adding Bug Fixes to changelog..."
     echo "### Bug Fixes" >> "${temp_changelog_file}"
     git log "${last_tag}"..HEAD --grep="^fix" --pretty=format:"- %s (%h)" >> "${temp_changelog_file}"
     echo -e "\n" >> "${temp_changelog_file}"
-    
+
     log_info "Adding Documentation changes to changelog..."
     echo "### Documentation" >> "${temp_changelog_file}"
     git log "${last_tag}"..HEAD --grep="^docs" --pretty=format:"- %s (%h)" >> "${temp_changelog_file}"
     echo -e "\n" >> "${temp_changelog_file}"
-    
+
     log_info "Adding Chores to changelog..."
     echo "### Chores" >> "${temp_changelog_file}"
     git log "${last_tag}"..HEAD --grep="^chore" --pretty=format:"- %s (%h)" >> "${temp_changelog_file}"
     echo -e "\n" >> "${temp_changelog_file}"
-    
-    # Breaking changes section
-    local breaking_changes=$(git log "${last_tag}"..HEAD --grep="BREAKING CHANGE" --pretty=format:"- %B" | grep -A 10 "BREAKING CHANGE")
+
+    local breaking_changes=""
+    breaking_changes=$(git log "${last_tag}"..HEAD --grep="BREAKING CHANGE" --pretty=format:"- %B" | grep -A 10 "BREAKING CHANGE" || true)
     if [ -n "$breaking_changes" ]; then
         log_warn "Breaking changes detected. Adding to changelog."
-        echo "### ⚠️ BREAKING CHANGES" >> "${temp_changelog_file}"
+        echo "### BREAKING CHANGES" >> "${temp_changelog_file}"
         echo "$breaking_changes" >> "${temp_changelog_file}"
         echo -e "\n" >> "${temp_changelog_file}"
     fi
-    
-    # Prepend to existing changelog or create new
+
     if [ -f "$changelog_file" ]; then
-        cat "${temp_changelog_file}" "$changelog_file" > new_changelog.md
-        mv new_changelog.md "$changelog_file"
+        # Insert the new section after ## [Unreleased] in the existing file
+        local insert_file=$(mktemp)
+        local found_unreleased=false
+        while IFS= read -r line; do
+            echo "$line" >> "$insert_file"
+            if [[ "$found_unreleased" == false && "$line" =~ ^##[[:space:]]*\[Unreleased\] ]]; then
+                found_unreleased=true
+                echo "" >> "$insert_file"
+                cat "${temp_changelog_file}" >> "$insert_file"
+            fi
+        done < "$changelog_file"
+        if [[ "$found_unreleased" == false ]]; then
+            # No Unreleased header found — prepend section after H1
+            local prepend_file=$(mktemp)
+            head -1 "$changelog_file" > "$prepend_file"
+            echo "" >> "$prepend_file"
+            cat "${temp_changelog_file}" >> "$prepend_file"
+            tail -n +2 "$changelog_file" >> "$prepend_file"
+            mv "$prepend_file" "$changelog_file"
+        else
+            mv "$insert_file" "$changelog_file"
+        fi
+        rm -f "$insert_file"
     else
-        mv "${temp_changelog_file}" "$changelog_file"
+        # No existing changelog — create full Keep a Changelog skeleton
+        {
+            echo "# Changelog"
+            echo ""
+            echo "All notable changes to the HoliCode Framework are documented in this file."
+            echo ""
+            echo "The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),"
+            echo "and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)."
+            echo ""
+            echo "## [Unreleased]"
+            echo ""
+            cat "${temp_changelog_file}"
+        } > "$changelog_file"
     fi
-    
+
     rm -f "${temp_changelog_file}"
     json_ok "Changelog generated successfully." \
         "changelog_file" "$changelog_file"
@@ -153,34 +187,46 @@ update_version_files() {
     local version=$1
     # Remove 'v' prefix for file updates
     local version_number=${version#v}
-    
+
     log_info "Updating version files to ${version_number}..."
 
     # Update package.json if exists
     if [ -f "package.json" ]; then
-        # Use sed to update version
-        sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"${version_number}\"/" package.json
-        rm package.json.bak
+        sed_i "package.json" "s/\"version\": \"[^\"]*\"/\"version\": \"${version_number}\"/"
         log_info "Updated package.json"
     fi
-    
+
     # Update package-lock.json if exists
     if [ -f "package-lock.json" ]; then
         npm install --package-lock-only || log_warn "Failed to update package-lock.json. Manual intervention may be needed."
         log_info "Updated package-lock.json"
     fi
-    
+
     # Update version.txt if exists
     if [ -f "version.txt" ]; then
         echo "${version_number}" > version.txt
         log_info "Updated version.txt"
     fi
-    
-    # Update HoliCode framework version in projectbrief.md if exists
-    if [ -f ".holicode/state/projectbrief.md" ]; then
-        sed -i.bak "s/version: \"[^\"]*\"/version: \"${version_number}\"/" .holicode/state/projectbrief.md
-        rm .holicode/state/projectbrief.md.bak
-        log_info "Updated .holicode/state/projectbrief.md"
+
+    # Update canonical VERSION file
+    if [ -f ".holicode/VERSION" ]; then
+        echo "${version_number}" > .holicode/VERSION
+        log_info "Updated .holicode/VERSION"
+    fi
+
+    # Update mb_meta.version in all HoliCode state files
+    for state_file in .holicode/state/*.md; do
+        [ -f "$state_file" ] || continue
+        if grep -q 'mb_meta:' "$state_file" 2>/dev/null; then
+            sed_i "$state_file" "s/  version: \"[^\"]*\"/  version: \"${version_number}\"/"
+            log_info "Updated ${state_file}"
+        fi
+    done
+
+    # Update .clinerules/holicode.md header version
+    if [ -f ".clinerules/holicode.md" ]; then
+        sed_i ".clinerules/holicode.md" "s/^# HoliCode Framework v[^[:space:]]*/# HoliCode Framework v${version_number}/"
+        log_info "Updated .clinerules/holicode.md"
     fi
 
     json_ok "Version files updated." \
@@ -191,13 +237,15 @@ update_version_files() {
 commit_release_changes() {
     local version=$1
     log_info "Committing release changes for ${version}..."
-    
+
     # Stage all version-related changes
     git add CHANGELOG.md || true
     git add package.json package-lock.json 2>/dev/null || true
     git add version.txt 2>/dev/null || true
-    git add .holicode/state/projectbrief.md 2>/dev/null || true
-    
+    git add .holicode/VERSION 2>/dev/null || true
+    git add .holicode/state/*.md 2>/dev/null || true
+    git add .clinerules/holicode.md 2>/dev/null || true
+
     # Commit with conventional format
     git commit -m "chore(release): ${version}
 
@@ -237,11 +285,12 @@ generate_release_notes() {
     local last_tag=$2
     local release_notes_file="release_notes.md"
     
+    local changelog_version=${version#v}
+
     log_info "Generating release notes for GitHub for ${version}..."
 
-    # Extract relevant section from changelog
-    # Using sed to extract content between "## [version]" and the next "## ["
-    local changelog_section=$(sed -n "/^## \[${version}\]/,/^## \[/p" CHANGELOG.md | sed '$d' | tail -n +2)
+    # Extract relevant section from changelog (bare SemVer headings)
+    local changelog_section=$(sed -n "/^## \[${changelog_version}\]/,/^## \[/p" CHANGELOG.md | sed '$d' | tail -n +2)
     
     cat > "${release_notes_file}" << EOF
 # Release ${version}

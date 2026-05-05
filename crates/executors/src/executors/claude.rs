@@ -620,10 +620,22 @@ impl StandardCodingAgentExecutor for ClaudeCode {
             PermissionPolicy::Auto
         };
 
+        // Split legacy `"opus[1m]"` form before emitting to the frontend so the
+        // context-window selector reflects the saved variant. Mirrors the
+        // deserializer logic in `profile::split_bracket_model_id`.
+        let (model_id, context_variant_id) = match self.model.as_deref() {
+            Some(m) => match crate::profile::split_bracket_model_id(m) {
+                Some((base, variant)) => (Some(base), Some(variant)),
+                None => (Some(m.to_string()), None),
+            },
+            None => (None, None),
+        };
+
         ExecutorConfig {
             executor: BaseCodingAgent::ClaudeCode,
             variant: None,
-            model_id: self.model.clone(),
+            model_id,
+            context_variant_id,
             agent_id: None,
             reasoning_id: self.effort.as_ref().map(|e| e.as_ref().to_owned()),
             permission_policy: Some(permission_policy),
@@ -3318,5 +3330,88 @@ mod tests {
         let control_request_json = r#"{"type":"control_request","request_id":"f559d907-b139-475b-addd-79c05591eb99","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"./gradlew :web:testApi","timeout":300000,"description":"Run API tests"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"./gradlew :web:testApi:"}],"behavior":"allow","destination":"localSettings"}],"tool_use_id":"toolu_014PR3WXsJfiftSCbjcjEbeM"}}"#;
         let parsed: ClaudeJson = serde_json::from_str(control_request_json).unwrap();
         assert!(matches!(parsed, ClaudeJson::ControlRequest { .. }));
+    }
+
+    fn make_executor_config(
+        model_id: Option<&str>,
+        context_variant_id: Option<&str>,
+    ) -> ExecutorConfig {
+        ExecutorConfig {
+            executor: BaseCodingAgent::ClaudeCode,
+            variant: None,
+            model_id: model_id.map(str::to_string),
+            context_variant_id: context_variant_id.map(str::to_string),
+            agent_id: None,
+            reasoning_id: None,
+            permission_policy: None,
+        }
+    }
+
+    fn make_claude() -> ClaudeCode {
+        // Explicit construction (rather than serde defaults) so that adding a
+        // new required field to `ClaudeCode` triggers a compile error here —
+        // surfacing test breakage at the field site instead of as a runtime
+        // deserialize failure.
+        ClaudeCode {
+            append_prompt: AppendPrompt::default(),
+            claude_code_router: None,
+            plan: None,
+            approvals: None,
+            model: None,
+            effort: None,
+            agent: None,
+            dangerously_skip_permissions: None,
+            disable_api_key: None,
+            cmd: CmdOverrides::default(),
+            approvals_service: None,
+        }
+    }
+
+    #[test]
+    fn get_preset_options_splits_legacy_bracket_model() {
+        // A ClaudeCode with `model = "opus[1m]"` (legacy raw config form)
+        // must surface the split form to the frontend so the
+        // context-window selector reflects the 1M selection.
+        let mut claude = make_claude();
+        claude.model = Some("opus[1m]".to_string());
+        let preset = claude.get_preset_options();
+        assert_eq!(preset.model_id.as_deref(), Some("opus"));
+        assert_eq!(preset.context_variant_id.as_deref(), Some("1m"));
+    }
+
+    #[test]
+    fn get_preset_options_keeps_plain_model_unchanged() {
+        let mut claude = make_claude();
+        claude.model = Some("sonnet".to_string());
+        let preset = claude.get_preset_options();
+        assert_eq!(preset.model_id.as_deref(), Some("sonnet"));
+        assert!(preset.context_variant_id.is_none());
+    }
+
+    #[test]
+    fn apply_overrides_recomposes_legacy_1m_suffix() {
+        // Legacy `opus[1m]` configs deserialise to model_id="opus" + ctx="1m";
+        // the `--model` argument must keep the `[1m]` suffix so the runtime
+        // detector at the init handler still flips to 1M context.
+        let mut claude = make_claude();
+        claude.apply_overrides(&make_executor_config(Some("opus"), Some("1m")));
+        assert_eq!(claude.model.as_deref(), Some("opus[1m]"));
+    }
+
+    #[test]
+    fn apply_overrides_keeps_plain_model_for_default_context_variant() {
+        // The catalogue defines `default` as the canonical default variant;
+        // appending `[default]` would yield a non-canonical / invalid model
+        // string. Plain `opus` must come through unchanged.
+        let mut claude = make_claude();
+        claude.apply_overrides(&make_executor_config(Some("opus"), Some("default")));
+        assert_eq!(claude.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn apply_overrides_keeps_plain_model_when_no_context_variant() {
+        let mut claude = make_claude();
+        claude.apply_overrides(&make_executor_config(Some("sonnet"), None));
+        assert_eq!(claude.model.as_deref(), Some("sonnet"));
     }
 }

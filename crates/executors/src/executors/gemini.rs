@@ -186,6 +186,7 @@ impl StandardCodingAgentExecutor for Gemini {
             executor: BaseCodingAgent::Gemini,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: None,
             permission_policy: Some(if self.yolo.unwrap_or(false) {

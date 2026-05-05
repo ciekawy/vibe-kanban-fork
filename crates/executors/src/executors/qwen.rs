@@ -181,6 +181,7 @@ impl StandardCodingAgentExecutor for QwenCode {
             executor: BaseCodingAgent::QwenCode,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: self.agent.clone(),
             reasoning_id: None,
             permission_policy: Some(if self.yolo.unwrap_or(false) {

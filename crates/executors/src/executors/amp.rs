@@ -155,6 +155,7 @@ impl StandardCodingAgentExecutor for Amp {
             executor: BaseCodingAgent::Amp,
             variant: None,
             model_id: None,
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: None,
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),

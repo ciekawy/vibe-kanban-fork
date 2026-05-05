@@ -18,6 +18,7 @@ function getProfileKey(
 
 const OVERRIDE_FIELDS = [
   'model_id',
+  'context_variant_id',
   'agent_id',
   'reasoning_id',
   'permission_policy',
@@ -146,7 +147,10 @@ function useEffectiveOverrides(
     };
 
     for (const field of OVERRIDE_FIELDS) {
-      const modelMustMatch = field === 'reasoning_id';
+      // Fields that only make sense for a specific model — drop when
+      // model_id differs from the source config's model_id.
+      const modelMustMatch =
+        field === 'reasoning_id' || field === 'context_variant_id';
       const scratchModelMatches =
         !modelMustMatch || scratchConfig?.model_id === resolved.model_id;
       const lastUsedModelMatches =

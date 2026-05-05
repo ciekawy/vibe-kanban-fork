@@ -119,7 +119,7 @@ impl std::fmt::Display for ExecutorProfileId {
 
 /// Splits a legacy bracket model ID like `"opus[1m]"` into `("opus", "1m")`.
 /// Returns `None` if the string has no bracket suffix.
-fn split_bracket_model_id(id: &str) -> Option<(String, String)> {
+pub(crate) fn split_bracket_model_id(id: &str) -> Option<(String, String)> {
     let open = id.rfind('[')?;
     let close = id.rfind(']')?;
     if close != id.len() - 1 || close <= open {
@@ -193,12 +193,10 @@ impl From<RawExecutorConfig> for ExecutorConfig {
         // Split legacy "opus[1m]" into model_id="opus", context_variant_id="1m"
         // only when the caller hasn't already set context_variant_id explicitly.
         let (model_id, context_variant_id) = match raw.model_id {
-            Some(ref id) if raw.context_variant_id.is_none() => {
-                match split_bracket_model_id(id) {
-                    Some((base, variant)) => (Some(base), Some(variant)),
-                    None => (raw.model_id.clone(), None),
-                }
-            }
+            Some(ref id) if raw.context_variant_id.is_none() => match split_bracket_model_id(id) {
+                Some((base, variant)) => (Some(base), Some(variant)),
+                None => (raw.model_id.clone(), None),
+            },
             other => (other, raw.context_variant_id),
         };
         Self {
@@ -657,5 +655,71 @@ pub fn to_default_variant(id: &ExecutorProfileId) -> ExecutorProfileId {
     ExecutorProfileId {
         executor: id.executor,
         variant: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_legacy_bracketed_model_id() {
+        let raw = r#"{"executor":"CLAUDE_CODE","model_id":"opus[1m]"}"#;
+        let cfg: ExecutorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.executor, BaseCodingAgent::ClaudeCode);
+        assert_eq!(cfg.model_id.as_deref(), Some("opus"));
+        assert_eq!(cfg.context_variant_id.as_deref(), Some("1m"));
+    }
+
+    #[test]
+    fn reserializes_legacy_form_to_split_form() {
+        let raw = r#"{"executor":"CLAUDE_CODE","model_id":"opus[1m]"}"#;
+        let cfg: ExecutorConfig = serde_json::from_str(raw).unwrap();
+        let serialized = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(serialized["model_id"], "opus");
+        assert_eq!(serialized["context_variant_id"], "1m");
+        assert!(!serialized["model_id"].as_str().unwrap().contains('['));
+    }
+
+    #[test]
+    fn split_form_passes_through_unchanged() {
+        let raw = r#"{"executor":"CLAUDE_CODE","model_id":"opus","context_variant_id":"1m"}"#;
+        let cfg: ExecutorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.model_id.as_deref(), Some("opus"));
+        assert_eq!(cfg.context_variant_id.as_deref(), Some("1m"));
+    }
+
+    #[test]
+    fn passes_through_plain_model_id() {
+        let raw = r#"{"executor":"CLAUDE_CODE","model_id":"sonnet"}"#;
+        let cfg: ExecutorConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.model_id.as_deref(), Some("sonnet"));
+        assert!(cfg.context_variant_id.is_none());
+    }
+
+    #[test]
+    fn explicit_context_variant_takes_precedence_over_legacy_split() {
+        // When the caller already supplied an explicit context_variant_id, the
+        // legacy split logic must not run. (Regression guard for the deserializer.)
+        let raw =
+            r#"{"executor":"CLAUDE_CODE","model_id":"opus[1m]","context_variant_id":"default"}"#;
+        let cfg: ExecutorConfig = serde_json::from_str(raw).unwrap();
+        // Caller-supplied wins; the legacy bracket on model_id is preserved as-is
+        // because no split was attempted.
+        assert_eq!(cfg.context_variant_id.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn has_overrides_detects_context_variant_id() {
+        let cfg = ExecutorConfig {
+            executor: BaseCodingAgent::ClaudeCode,
+            variant: None,
+            model_id: None,
+            context_variant_id: Some("1m".to_string()),
+            agent_id: None,
+            reasoning_id: None,
+            permission_policy: None,
+        };
+        assert!(cfg.has_overrides());
     }
 }

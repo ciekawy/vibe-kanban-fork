@@ -184,6 +184,7 @@ impl McpServer {
                 executor: base_executor,
                 variant,
                 model_id: None,
+                context_variant_id: None,
                 agent_id: None,
                 reasoning_id: None,
                 permission_policy: None,

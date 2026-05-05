@@ -183,6 +183,7 @@ impl StandardCodingAgentExecutor for Copilot {
             executor: BaseCodingAgent::Copilot,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: None,
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),

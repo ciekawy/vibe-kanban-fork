@@ -221,6 +221,7 @@ impl StandardCodingAgentExecutor for Droid {
             executor: BaseCodingAgent::Droid,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: self
                 .reasoning_effort

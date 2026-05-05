@@ -300,6 +300,7 @@ impl StandardCodingAgentExecutor for Codex {
             executor: BaseCodingAgent::Codex,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: self
                 .model_reasoning_effort

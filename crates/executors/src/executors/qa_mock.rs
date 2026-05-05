@@ -114,6 +114,7 @@ impl StandardCodingAgentExecutor for QaMockExecutor {
             executor: BaseCodingAgent::QaMock,
             variant: None,
             model_id: Some("qa-mock".to_string()),
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: None,
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),

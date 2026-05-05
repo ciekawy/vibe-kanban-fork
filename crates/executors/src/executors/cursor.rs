@@ -635,6 +635,7 @@ impl StandardCodingAgentExecutor for CursorAgent {
             executor: BaseCodingAgent::CursorAgent,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: self.reasoning.clone(),
             permission_policy: Some(crate::model_selector::PermissionPolicy::Auto),

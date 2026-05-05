@@ -759,6 +759,7 @@ impl StandardCodingAgentExecutor for Opencode {
             executor: BaseCodingAgent::Opencode,
             variant: None,
             model_id: self.model.clone(),
+            context_variant_id: None,
             agent_id: self.agent.clone(),
             reasoning_id: self.variant.clone(),
             permission_policy: Some(if self.auto_approve {

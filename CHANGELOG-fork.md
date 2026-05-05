@@ -1,0 +1,48 @@
+# Changelog — ciekawy/vibe-kanban Fork
+
+This changelog documents **fork-only** changes layered on top of upstream
+[BloopAI/vibe-kanban](https://github.com/BloopAI/vibe-kanban). For the upstream
+project's own history, see the
+[upstream releases](https://github.com/BloopAI/vibe-kanban/releases).
+
+The format is based on
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and this fork
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The fork
+tracks its own `vX.Y.Z` tag line, currently inheriting `0.1.35` from upstream as
+the baseline (suffixed with `-fork.N` for fork-only iterations until the fork
+diverges enough to bump the SemVer line independently).
+
+## [Unreleased]
+
+## [0.1.35-fork.0] - 2026-05-05
+
+Inaugural fork release entry. Forked from upstream `0.1.35`. No functional
+changes to end-user behaviour yet — this entry exists to establish the fork's
+release pipeline and documentation baseline.
+
+### Added
+
+- HoliCode bootstrap: spec-driven workflow scaffolding under `.holicode/`
+  (VIB-59).
+- Opus 4.7 entry in the Claude executor model catalogue, including a
+  `ContextVariant` field on `ModelInfo` to distinguish standard- vs
+  extended-context variants of the same base model (VIB-46 TASK-1).
+- Default `--effort=high` for Opus and Sonnet executor profiles when no
+  explicit effort is configured.
+
+### Changed
+
+- `.gitignore` no longer excludes `.holicode/`; the spec-workflow state is now
+  tracked in-repo.
+
+### Fork release process
+
+- This file is the source of truth for fork release notes. Every release tag
+  `vX.Y.Z` MUST have a matching `## [X.Y.Z] - YYYY-MM-DD` heading in this
+  file (Keep a Changelog format — no `v` prefix in the heading, ASCII
+  hyphen-space separator). The release workflow
+  (`.github/workflows/release-fork.yml`) extracts that section verbatim and
+  uses it as the GitHub Release body.
+
+[Unreleased]: https://github.com/ciekawy/vibe-kanban/compare/v0.1.35-fork.0...HEAD
+[0.1.35-fork.0]: https://github.com/ciekawy/vibe-kanban/releases/tag/v0.1.35-fork.0

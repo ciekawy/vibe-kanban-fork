@@ -28,10 +28,19 @@ RUN curl -fsSL -o /usr/local/bin/yq \
 
 # Build tools — only for VK_SOURCE=source (Rust compilation)
 # Skipped in npm/prebuilt mode: saves ~450MB (build-essential + clang + libclang-dev)
+# Tauri/GTK native libs are required because crates/tauri-app is a workspace
+# member; cargo check --workspace / cargo test --workspace pull in
+# tauri/wry/webkit2gtk-sys and link against GTK/WebKit/AppIndicator/SVG.
+# mold is configured by user-level ~/.cargo/config.toml as the linker to
+# avoid OOM on debug test builds.
 RUN if [ "${VK_SOURCE}" = "source" ]; then \
     apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     pkg-config libssl-dev libclang-dev clang libsqlite3-dev \
+    mold \
+    libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+    libsoup-3.0-dev libgtk-3-dev \
+    libayatana-appindicator3-dev librsvg2-dev \
     && rm -rf /var/lib/apt/lists/*; \
     fi
 

@@ -105,6 +105,70 @@ pnpm run remote:prepare-db   # SQLx offline metadata (remote/postgres)
 # Dev ports/assets managed by scripts/setup-dev-environment.js
 ```
 
+### Coder Workspace Setup (Linux / arm64)
+
+Coder workspaces start with a minimal Ubuntu 24.04 image. The following
+must be provisioned before `cargo check` / `cargo test` will succeed.
+
+#### System packages (apt)
+
+```bash
+sudo apt-get update -qq
+sudo apt-get install -y \
+  build-essential clang \
+  libssl-dev libsqlite3-dev pkg-config \
+  mold \
+  libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+  libsoup-3.0-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev
+```
+
+> The second group (`libwebkit2gtk-4.1-dev` and friends) is required because
+> `crates/tauri-app` is a workspace member, so `cargo check --workspace`
+> and `cargo test --workspace` both pull in `tauri`/`wry`/`webkit2gtk-sys`
+> which link against the GTK/WebKit/AppIndicator/SVG native libraries.
+> Without these the workspace-wide build fails with `pkg-config` errors.
+
+#### Cargo linker config (~/.cargo/config.toml)
+
+Use **mold** as the linker to avoid OOM kills during test compilation.
+Without this, `ld` may be killed (signal 9) linking large debug binaries.
+
+```toml
+[target.aarch64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=/usr/bin/mold"]
+
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=/usr/bin/mold"]
+```
+
+#### Running quality gates
+
+```bash
+pnpm i
+cargo check --workspace
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --workspace
+pnpm run format
+# TypeScript checks (all pass):
+pnpm run local-web:check && pnpm run remote-web:check && pnpm run web-core:check && pnpm run ui:check
+# Rust lint (workspace only):
+cargo clippy --workspace --all-targets --features qa-mode -- -D warnings
+```
+
+> **Known fork limitation**: `pnpm run check` and `pnpm run lint` will
+> fail at the `crates/remote/Cargo.toml` step. That crate depends on
+> `billing` from `ssh://github.com/BloopAI/vibe-kanban-private`, a
+> private BloopAI repo the fork does not have access to. Use the
+> per-step commands above instead of the top-level `pnpm run check`
+> / `pnpm run lint` scripts.
+
+> **Disk note**: Rust build artifacts (`target/`) reach 15–25 GB. The VK
+> workspace cleanup script removes `target/` automatically on teardown.
+> During test compilation use `CARGO_PROFILE_DEV_DEBUG=0` to halve the
+> artifact size and avoid disk-full failures on the 150 GB Coder volume.
+
 ### IDE/Editor Configuration
 
 - **Recommended IDE**: VS Code or any rust-analyzer-capable editor

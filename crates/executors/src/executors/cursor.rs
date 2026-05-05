@@ -676,6 +676,7 @@ impl StandardCodingAgentExecutor for CursorAgent {
             id: id.to_string(),
             name: name.to_string(),
             provider_id: None,
+            context_variants: vec![],
             reasoning_options: cursor_reasoning_options(id),
         })
         .collect();

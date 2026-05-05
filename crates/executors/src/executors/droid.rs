@@ -263,6 +263,7 @@ impl StandardCodingAgentExecutor for Droid {
                     id: id.to_string(),
                     name: name.to_string(),
                     provider_id: None,
+                    context_variants: vec![],
                     reasoning_options: vec![],
                 })
                 .collect(),

@@ -277,6 +277,7 @@ impl Opencode {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     provider_id: Some(provider_id.to_string()),
+                    context_variants: vec![],
                     reasoning_options,
                 }
             })

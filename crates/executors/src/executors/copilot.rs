@@ -221,6 +221,7 @@ impl StandardCodingAgentExecutor for Copilot {
                     id: id.to_string(),
                     name: name.to_string(),
                     provider_id: None,
+                    context_variants: vec![],
                     reasoning_options: vec![],
                 })
                 .collect(),

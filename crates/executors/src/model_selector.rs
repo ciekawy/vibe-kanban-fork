@@ -11,16 +11,32 @@ pub struct ModelProvider {
     pub name: String,
 }
 
-/// Basic model information
+/// One context-window variant available for a model (e.g. default 200k vs 1M).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ContextVariant {
+    /// Stable identifier, e.g. "default" or "1m".
+    pub id: String,
+    /// Human label, e.g. "Default" or "1M context".
+    pub label: String,
+    /// Approximate token capacity.
+    pub token_capacity: u64,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+/// Model information with optional context-window variants.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ModelInfo {
-    /// Model identifier
+    /// Model identifier (no context suffix), e.g. "opus-4-7", "sonnet".
     pub id: String,
     /// Display name
     pub name: String,
     /// Provider this model belongs to
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
+    /// Available context-window variants. Empty means single default context.
+    #[serde(default)]
+    pub context_variants: Vec<ContextVariant>,
     /// Configurable reasoning options if supported
     #[serde(default)]
     pub reasoning_options: Vec<ReasoningOption>,

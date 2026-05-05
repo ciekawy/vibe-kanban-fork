@@ -66,6 +66,10 @@ fn base_command(claude_code_router: bool) -> &'static str {
     }
 }
 
+fn model_supports_reasoning(model_id: &str) -> bool {
+    model_id.contains("opus") || model_id.contains("sonnet")
+}
+
 fn normalize_claude_stderr_logs(
     msg_store: Arc<MsgStore>,
     entry_index_provider: EntryIndexProvider,
@@ -183,8 +187,7 @@ impl ClaudeCode {
         // (e.g. custom agent profiles that don't surface a reasoning selector).
         let effective_effort = self.effort.clone().or_else(|| {
             let model_id = self.model.as_deref().unwrap_or("opus");
-            let supports = model_id.contains("opus") || model_id.contains("sonnet");
-            supports.then_some(ClaudeEffort::High)
+            model_supports_reasoning(model_id).then_some(ClaudeEffort::High)
         });
         if let Some(effort) = &effective_effort {
             builder = builder.extend_params(["--effort", effort.as_ref()]);
@@ -273,35 +276,62 @@ impl ClaudeCode {
 fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscoveredOptions {
     use crate::{
         executor_discovery::ExecutorDiscoveredOptions,
-        model_selector::{ModelInfo, ModelSelectorConfig, ReasoningOption},
+        model_selector::{ContextVariant, ModelInfo, ModelSelectorConfig, ReasoningOption},
     };
 
     let effort_options =
         ReasoningOption::from_names(["low", "medium", "high", "max"].map(String::from));
 
-    let supports_effort = |id: &str| -> bool { id.contains("opus") || id.contains("sonnet") };
+    let standard_context_variants = || {
+        vec![
+            ContextVariant {
+                id: "default".to_string(),
+                label: "Default".to_string(),
+                token_capacity: 200_000,
+                is_default: true,
+            },
+            ContextVariant {
+                id: "1m".to_string(),
+                label: "1M context".to_string(),
+                token_capacity: 1_000_000,
+                is_default: false,
+            },
+        ]
+    };
 
     ExecutorDiscoveredOptions {
         model_selector: ModelSelectorConfig {
             providers: vec![],
-            models: [
-                ("opus", "Opus"),
-                ("opus[1m]", "Opus (1M context)"),
-                ("sonnet", "Sonnet"),
-                ("haiku", "Haiku"),
-            ]
-            .into_iter()
-            .map(|(id, name)| ModelInfo {
-                id: id.to_string(),
-                name: name.to_string(),
-                provider_id: None,
-                reasoning_options: if supports_effort(id) {
-                    effort_options.clone()
-                } else {
-                    vec![]
+            models: vec![
+                ModelInfo {
+                    id: "opus-4-7".to_string(),
+                    name: "Opus 4.7".to_string(),
+                    provider_id: None,
+                    context_variants: standard_context_variants(),
+                    reasoning_options: effort_options.clone(),
                 },
-            })
-            .collect(),
+                ModelInfo {
+                    id: "opus".to_string(),
+                    name: "Opus".to_string(),
+                    provider_id: None,
+                    context_variants: standard_context_variants(),
+                    reasoning_options: effort_options.clone(),
+                },
+                ModelInfo {
+                    id: "sonnet".to_string(),
+                    name: "Sonnet".to_string(),
+                    provider_id: None,
+                    context_variants: standard_context_variants(),
+                    reasoning_options: effort_options.clone(),
+                },
+                ModelInfo {
+                    id: "haiku".to_string(),
+                    name: "Haiku".to_string(),
+                    provider_id: None,
+                    context_variants: vec![],
+                    reasoning_options: vec![],
+                },
+            ],
             default_model: Some("opus".to_string()),
             agents: vec![],
             permissions: vec![

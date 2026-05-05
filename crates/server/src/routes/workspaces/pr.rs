@@ -10,7 +10,7 @@ use axum::{
 use db::models::{
     coding_agent_turn::CodingAgentTurn,
     execution_process::{ExecutionProcess, ExecutionProcessRunReason},
-    merge::{Merge, MergeStatus},
+    merge::{Merge, MergeStatus, PullRequestInfo},
     repo::{Repo, RepoError},
     session::{CreateSession, Session},
     workspace::{CreateWorkspace, Workspace, WorkspaceError},
@@ -66,6 +66,10 @@ pub struct AttachPrResponse {
     pub pr_url: Option<String>,
     pub pr_number: Option<i64>,
     pub pr_status: Option<MergeStatus>,
+    /// True when the branch has more than one matching PR on the remote.
+    /// The client can surface a hint that multiple PRs exist for the branch.
+    #[serde(default)]
+    pub multiple_prs_found: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
@@ -402,16 +406,17 @@ pub async fn attach_existing_pr(
         .await?
         .ok_or(RepoError::NotFound)?;
 
-    // Check if PR already attached for this repo
-    let merges = Merge::find_by_workspace_and_repo_id(pool, workspace.id, request.repo_id).await?;
-    if let Some(Merge::Pr(pr_merge)) = merges.into_iter().next() {
-        return Ok(ResponseJson(ApiResponse::success(AttachPrResponse {
-            pr_attached: true,
-            pr_url: Some(pr_merge.pr_info.url.clone()),
-            pr_number: Some(pr_merge.pr_info.number),
-            pr_status: Some(pr_merge.pr_info.status.clone()),
-        })));
-    }
+    // Always re-list the remote so we never serve a stale cached status. The
+    // local merge row's status can lag behind reality (pr_monitor only polls
+    // open merges, and there is a race window between a remote close and the
+    // next poll); treating the remote as the source of truth on every call
+    // closes that gap.
+    let existing_merges =
+        Merge::find_by_workspace_and_repo_id(pool, workspace.id, request.repo_id).await?;
+    let existing_pr = existing_merges.into_iter().find_map(|m| match m {
+        Merge::Pr(pr) => Some(pr),
+        Merge::Direct(_) => None,
+    });
 
     let git = deployment.git();
     let remote = git.resolve_remote_for_branch(&repo.path, &workspace_repo.target_branch)?;
@@ -452,29 +457,48 @@ pub async fn attach_existing_pr(
         Err(e) => return Err(ApiError::GitHost(e)),
     };
 
-    // Take the first PR (prefer open, but also accept merged/closed)
-    if let Some(pr_info) = prs.into_iter().next() {
-        // Save PR info to database
-        let merge = Merge::create_pr(
+    // The provider returns PRs newest-first. Prefer an Open PR (most recent),
+    // otherwise fall back to the most recent any-state PR. This handles the
+    // multi-PR case where an older PR was closed and a fresher one opened on
+    // the same branch.
+    let multiple_prs_found = prs.len() > 1;
+    let preferred = select_preferred_pr(prs);
+
+    if let Some(pr_info) = preferred {
+        // Decide whether to refresh the existing merge row (same PR URL) or
+        // insert a new one (different PR). Either way, we always run the
+        // status-refresh + remote-sync + merged-archive path so the persisted
+        // record reflects what the remote just told us.
+        let same_pr_as_existing = existing_pr
+            .as_ref()
+            .is_some_and(|e| e.pr_info.url == pr_info.url);
+
+        let merge_id = if let Some(existing) = existing_pr.as_ref().filter(|_| same_pr_as_existing)
+        {
+            existing.id
+        } else {
+            Merge::create_pr(
+                pool,
+                workspace.id,
+                workspace_repo.repo_id,
+                &workspace_repo.target_branch,
+                pr_info.number,
+                &pr_info.url,
+            )
+            .await?
+            .id
+        };
+
+        // Always refresh status from the remote payload. This is a no-op for a
+        // fresh `Open` insert and a real update when the remote moved (e.g.
+        // Open→Closed, Closed→Merged on the same URL).
+        Merge::update_status(
             pool,
-            workspace.id,
-            workspace_repo.repo_id,
-            &workspace_repo.target_branch,
-            pr_info.number,
-            &pr_info.url,
+            merge_id,
+            pr_info.status.clone(),
+            pr_info.merge_commit_sha.clone(),
         )
         .await?;
-
-        // Update status if not open
-        if !matches!(pr_info.status, MergeStatus::Open) {
-            Merge::update_status(
-                pool,
-                merge.id,
-                pr_info.status.clone(),
-                pr_info.merge_commit_sha.clone(),
-            )
-            .await?;
-        }
 
         if let Ok(client) = deployment.remote_client() {
             let pr_status = match pr_info.status {
@@ -522,6 +546,7 @@ pub async fn attach_existing_pr(
             pr_url: Some(pr_info.url),
             pr_number: Some(pr_info.number),
             pr_status: Some(pr_info.status),
+            multiple_prs_found,
         })))
     } else {
         Ok(ResponseJson(ApiResponse::success(AttachPrResponse {
@@ -529,6 +554,7 @@ pub async fn attach_existing_pr(
             pr_url: None,
             pr_number: None,
             pr_status: None,
+            multiple_prs_found: false,
         })))
     }
 }
@@ -836,9 +862,77 @@ pub async fn create_workspace_from_pr(
     )))
 }
 
+/// Pick the best PR to surface from a branch listing returned by the git host.
+///
+/// Inputs are expected to be ordered newest-first by the provider (see
+/// `git_host::github::GhCli::list_prs_for_branch` and the Azure equivalent).
+/// Preference is: most recent `Open` PR; otherwise the most recent any-state PR.
+fn select_preferred_pr(prs: Vec<PullRequestInfo>) -> Option<PullRequestInfo> {
+    prs.iter()
+        .find(|p| matches!(p.status, MergeStatus::Open))
+        .cloned()
+        .or_else(|| prs.into_iter().next())
+}
+
 pub fn router() -> Router<DeploymentImpl> {
     Router::new()
         .route("/", post(create_pr))
         .route("/attach", post(attach_existing_pr))
         .route("/comments", get(get_pr_comments))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr(number: i64, status: MergeStatus) -> PullRequestInfo {
+        PullRequestInfo {
+            number,
+            url: format!("https://example/pr/{number}"),
+            status,
+            merged_at: None,
+            merge_commit_sha: None,
+        }
+    }
+
+    #[test]
+    fn select_preferred_pr_returns_most_recent_open_when_present() {
+        // Provider order is newest-first. The newest is Closed and there is an
+        // older Open PR — we should still surface the Open one.
+        let prs = vec![
+            pr(13, MergeStatus::Closed),
+            pr(12, MergeStatus::Open),
+            pr(7, MergeStatus::Closed),
+        ];
+        assert_eq!(select_preferred_pr(prs).map(|p| p.number), Some(12));
+    }
+
+    #[test]
+    fn select_preferred_pr_falls_back_to_most_recent_when_no_open() {
+        // No Open candidates → take the newest (which the provider sorted to
+        // the front), regardless of whether it's Closed or Merged.
+        let prs = vec![
+            pr(13, MergeStatus::Closed),
+            pr(12, MergeStatus::Merged),
+            pr(7, MergeStatus::Closed),
+        ];
+        assert_eq!(select_preferred_pr(prs).map(|p| p.number), Some(13));
+    }
+
+    #[test]
+    fn select_preferred_pr_returns_none_for_empty_list() {
+        assert!(select_preferred_pr(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn select_preferred_pr_picks_first_open_among_multiple_open() {
+        // Multiple Open PRs is unusual but possible. Provider order is
+        // newest-first, so the first Open we find is the most recent Open.
+        let prs = vec![
+            pr(13, MergeStatus::Open),
+            pr(12, MergeStatus::Open),
+            pr(7, MergeStatus::Closed),
+        ];
+        assert_eq!(select_preferred_pr(prs).map(|p| p.number), Some(13));
+    }
 }

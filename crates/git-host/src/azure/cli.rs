@@ -32,6 +32,7 @@ struct AzPrResponse {
     pull_request_id: i64,
     status: Option<String>,
     closed_date: Option<String>,
+    creation_date: Option<String>,
     repository: Option<AzRepository>,
     last_merge_commit: Option<AzCommit>,
 }
@@ -445,9 +446,21 @@ impl AzCli {
     }
 
     fn parse_pr_list_response(raw: &str) -> Result<Vec<PullRequestInfo>, AzCliError> {
-        let prs: Vec<AzPrResponse> = serde_json::from_str(raw.trim()).map_err(|e| {
+        let mut prs: Vec<AzPrResponse> = serde_json::from_str(raw.trim()).map_err(|e| {
             AzCliError::UnexpectedOutput(format!("Failed to parse PR list: {e}; raw: {raw}"))
         })?;
+        // Sort newest-first by creationDate; fall back to PR id when missing,
+        // so callers always get the most recent PR at index 0.
+        prs.sort_by(|a, b| {
+            let parse = |s: &Option<String>| {
+                s.as_deref()
+                    .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+                    .map(|dt| dt.with_timezone(&Utc))
+            };
+            parse(&b.creation_date)
+                .cmp(&parse(&a.creation_date))
+                .then_with(|| b.pull_request_id.cmp(&a.pull_request_id))
+        });
         Ok(prs.into_iter().map(Self::az_pr_to_info).collect())
     }
 
@@ -674,5 +687,33 @@ mod tests {
     #[test]
     fn test_extract_organization_url_invalid() {
         assert!(AzCli::extract_organization_url("https://github.com/owner/repo").is_none());
+    }
+
+    #[test]
+    fn parse_pr_list_response_sorts_newest_first() {
+        let raw = r#"[
+            {"pullRequestId": 7,  "status": "abandoned", "creationDate": "2026-01-01T00:00:00Z"},
+            {"pullRequestId": 13, "status": "active",    "creationDate": "2026-03-01T00:00:00Z"},
+            {"pullRequestId": 12, "status": "completed", "creationDate": "2026-02-01T00:00:00Z"}
+        ]"#;
+        let prs = AzCli::parse_pr_list_response(raw).expect("parse");
+        assert_eq!(
+            prs.iter().map(|p| p.number).collect::<Vec<_>>(),
+            vec![13, 12, 7]
+        );
+    }
+
+    #[test]
+    fn parse_pr_list_response_falls_back_to_pr_id_when_creation_date_missing() {
+        let raw = r#"[
+            {"pullRequestId": 7,  "status": "abandoned"},
+            {"pullRequestId": 14, "status": "active"},
+            {"pullRequestId": 12, "status": "abandoned"}
+        ]"#;
+        let prs = AzCli::parse_pr_list_response(raw).expect("parse");
+        assert_eq!(
+            prs.iter().map(|p| p.number).collect::<Vec<_>>(),
+            vec![14, 12, 7]
+        );
     }
 }

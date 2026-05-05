@@ -108,6 +108,8 @@ struct GhPrResponse {
     state: String,
     merged_at: Option<DateTime<Utc>>,
     merge_commit: Option<GhMergeCommit>,
+    /// Only present in list responses; used internally for ordering.
+    created_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -277,7 +279,7 @@ impl GhCli {
         Self::parse_pr_view(&raw)
     }
 
-    /// List pull requests for a branch (includes closed/merged).
+    /// List pull requests for a branch (includes closed/merged), ordered most-recent first.
     pub fn list_prs_for_branch(
         &self,
         repo_info: &GitHubRepoInfo,
@@ -295,7 +297,7 @@ impl GhCli {
                 "--head",
                 branch,
                 "--json",
-                "number,url,state,mergedAt,mergeCommit",
+                "number,url,state,mergedAt,mergeCommit,createdAt",
             ],
             None,
         )?;
@@ -435,11 +437,19 @@ impl GhCli {
     }
 
     fn parse_pr_list(raw: &str) -> Result<Vec<PullRequestInfo>, GhCliError> {
-        let prs: Vec<GhPrResponse> = serde_json::from_str(raw.trim()).map_err(|err| {
+        let mut prs: Vec<GhPrResponse> = serde_json::from_str(raw.trim()).map_err(|err| {
             GhCliError::UnexpectedOutput(format!(
                 "Failed to parse gh pr list response: {err}; raw: {raw}"
             ))
         })?;
+        // Sort newest-first by createdAt; fall back to PR number when missing.
+        // gh's default order is unstable across versions / --head filters, so we
+        // sort here defensively to guarantee callers get the most recent PR.
+        prs.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.number.cmp(&a.number))
+        });
         Ok(prs.into_iter().map(Self::pr_response_to_info).collect())
     }
 
@@ -536,5 +546,53 @@ impl GhCli {
                 author_association: c.author_association,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_pr_list_sorts_newest_first_by_created_at() {
+        let raw = r#"[
+            {"number": 7,  "url": "https://example/pr/7",  "state": "CLOSED", "createdAt": "2026-01-01T00:00:00Z"},
+            {"number": 13, "url": "https://example/pr/13", "state": "OPEN",   "createdAt": "2026-03-01T00:00:00Z"},
+            {"number": 12, "url": "https://example/pr/12", "state": "CLOSED", "createdAt": "2026-02-01T00:00:00Z"}
+        ]"#;
+        let prs = GhCli::parse_pr_list(raw).expect("parse");
+        assert_eq!(
+            prs.iter().map(|p| p.number).collect::<Vec<_>>(),
+            vec![13, 12, 7]
+        );
+    }
+
+    #[test]
+    fn parse_pr_list_falls_back_to_pr_number_when_created_at_missing() {
+        // Older gh / unexpected payloads may omit createdAt — keep ordering deterministic.
+        let raw = r#"[
+            {"number": 7,  "url": "https://example/pr/7",  "state": "CLOSED"},
+            {"number": 14, "url": "https://example/pr/14", "state": "OPEN"},
+            {"number": 12, "url": "https://example/pr/12", "state": "CLOSED"}
+        ]"#;
+        let prs = GhCli::parse_pr_list(raw).expect("parse");
+        assert_eq!(
+            prs.iter().map(|p| p.number).collect::<Vec<_>>(),
+            vec![14, 12, 7]
+        );
+    }
+
+    #[test]
+    fn parse_pr_list_maps_states_correctly() {
+        let raw = r#"[
+            {"number": 1, "url": "u/1", "state": "MERGED", "createdAt": "2026-01-01T00:00:00Z"},
+            {"number": 2, "url": "u/2", "state": "CLOSED", "createdAt": "2026-01-02T00:00:00Z"},
+            {"number": 3, "url": "u/3", "state": "OPEN",   "createdAt": "2026-01-03T00:00:00Z"}
+        ]"#;
+        let prs = GhCli::parse_pr_list(raw).expect("parse");
+        // Sorted newest-first.
+        assert!(matches!(prs[0].status, MergeStatus::Open));
+        assert!(matches!(prs[1].status, MergeStatus::Closed));
+        assert!(matches!(prs[2].status, MergeStatus::Merged));
     }
 }

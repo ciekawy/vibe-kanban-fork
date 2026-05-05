@@ -901,9 +901,14 @@ export const Actions = {
           queryKey: ['branch-status'],
         });
 
+        const baseMessage = `Linked PR #${result.data.pr_number}${result.data.pr_url ? ` — ${result.data.pr_url}` : ''}`;
+        const message = result.data.multiple_prs_found
+          ? `${baseMessage}\n\nMultiple PRs found for this branch — linked to the most recent.`
+          : baseMessage;
+
         await ConfirmDialog.show({
           title: 'Pull Request Linked',
-          message: `Linked PR #${result.data.pr_number}${result.data.pr_url ? ` — ${result.data.pr_url}` : ''}`,
+          message,
           confirmText: 'OK',
           showCancelButton: false,
           variant: 'success',
@@ -912,7 +917,7 @@ export const Actions = {
         await ConfirmDialog.show({
           title: 'No Pull Request Found',
           message:
-            'No open pull request was found matching this branch. Make sure a PR exists for this branch on the remote.',
+            'No pull request was found matching this branch. Make sure a PR exists for this branch on the remote.',
           confirmText: 'OK',
           showCancelButton: false,
           variant: 'info',

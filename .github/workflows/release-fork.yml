@@ -1,0 +1,207 @@
+name: Release Fork
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g. v0.1.36 or 0.1.36). Must match an existing tag and package.json versions.'
+        required: true
+        type: string
+      dry_run:
+        description: 'When true, build and pack but skip npm publish and GitHub Release.'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-fork
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '10.13.1'
+
+jobs:
+  release:
+    name: Build, validate, publish to npm, and create GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate tag, branch, and version
+        id: meta
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            INPUT="${{ inputs.version }}"
+            if [[ "$INPUT" == v* ]]; then
+              TAG="$INPUT"
+            else
+              TAG="v$INPUT"
+            fi
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' does not match ^v[0-9]+\\.[0-9]+\\.[0-9]+$ (pre-release suffixes and build metadata are not allowed by this workflow)."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            COMMIT="${GITHUB_SHA}"
+          else
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              COMMIT="$(git rev-list -n 1 "refs/tags/$TAG")"
+            else
+              echo "::error::Tag '$TAG' does not exist in this repository. Create and push the tag before dispatching the workflow."
+              exit 1
+            fi
+          fi
+
+          git fetch --no-tags origin main:refs/remotes/origin/main
+
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "::error::Commit $COMMIT (tag $TAG) is not an ancestor of origin/main. Releases must be cut from main."
+            exit 1
+          fi
+
+          # Move the working tree to the validated tag commit so all subsequent
+          # steps (version check, install, build, pack, publish, release asset)
+          # operate on the exact code that was tagged. This is a no-op for push
+          # events (HEAD already == GITHUB_SHA == COMMIT); for workflow_dispatch
+          # it prevents the dispatch ref's contents from being published under
+          # the tag's name.
+          git checkout --detach "$COMMIT"
+
+          ROOT_VERSION="$(node -p "require('./package.json').version")"
+          NPX_VERSION="$(node -p "require('./npx-cli/package.json').version")"
+          if [[ "$ROOT_VERSION" != "$VERSION" ]]; then
+            echo "::error::Tag version '$VERSION' does not match package.json version '$ROOT_VERSION' at commit $COMMIT."
+            exit 1
+          fi
+          if [[ "$NPX_VERSION" != "$VERSION" ]]; then
+            echo "::error::Tag version '$VERSION' does not match npx-cli/package.json version '$NPX_VERSION' at commit $COMMIT."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+          echo "Validated $TAG (commit $COMMIT) against origin/main and package.json files; working tree now at $COMMIT."
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm run check
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Build npx-cli bundle
+        run: pnpm run build:npx
+
+      - name: Pack tarball
+        id: pack
+        working-directory: npx-cli
+        run: |
+          set -euo pipefail
+          npm pack --ignore-scripts
+          TARBALL="$(ls -1 ciekawy-vibe-kanban-*.tgz | head -n1)"
+          if [[ -z "$TARBALL" ]]; then
+            echo "::error::npm pack did not produce a ciekawy-vibe-kanban-*.tgz tarball."
+            exit 1
+          fi
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "tarball_path=npx-cli/$TARBALL" >> "$GITHUB_OUTPUT"
+
+      - name: Extract changelog section for tag
+        id: changelog
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          # Capture lines from `## [VERSION]` up to (but not including) the
+          # next section terminator. A terminator is either the next `## [`
+          # heading OR a Keep-a-Changelog footer link-reference line — i.e.
+          # `[Unreleased]: url` or `[<digit>...]: url`. The latter handles
+          # the case where the requested section is the LAST one in the
+          # file: without it, the trailing footer block at the bottom of
+          # CHANGELOG-fork.md would leak into the release body. The
+          # terminator is intentionally narrow (only the labels this
+          # changelog format actually uses as footer refs) so that it does
+          # not falsely truncate on an inline `[label]: …` line that might
+          # appear inside section prose or a code sample.
+          awk -v ver="$VERSION" '
+            BEGIN { capture = 0 }
+            {
+              if (capture && (index($0, "## [") == 1 || $0 ~ /^\[(Unreleased|[0-9][^]]*)\]: /)) { exit }
+              if (!capture && index($0, "## [" ver "]") == 1) { capture = 1 }
+              if (capture) { print }
+            }
+          ' CHANGELOG-fork.md > "$NOTES_FILE"
+          if [[ ! -s "$NOTES_FILE" ]]; then
+            echo "::error::No '## [$VERSION]' section found in CHANGELOG-fork.md. Add one before tagging."
+            exit 1
+          fi
+          echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+          echo "Extracted notes for [$VERSION]:"
+          echo "----------------------------------------"
+          cat "$NOTES_FILE"
+          echo "----------------------------------------"
+
+      - name: Publish to npm
+        if: github.event_name == 'push' || inputs.dry_run != true
+        working-directory: npx-cli
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          TARBALL="${{ steps.pack.outputs.tarball }}"
+          echo "Publishing $TARBALL to npm under @ciekawy/vibe-kanban..."
+          npm publish "$TARBALL" --access public
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' || inputs.dry_run != true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: vibe-kanban-fork ${{ steps.meta.outputs.tag }}
+          body_path: ${{ steps.changelog.outputs.notes_file }}
+          files: ${{ steps.pack.outputs.tarball_path }}
+          prerelease: false
+          draft: false
+
+      - name: Dry-run summary
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true
+        run: |
+          echo "Dry run complete for ${{ steps.meta.outputs.tag }}." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Skipped: npm publish, GitHub Release." >> "$GITHUB_STEP_SUMMARY"
+          echo "Built tarball: ${{ steps.pack.outputs.tarball_path }}" >> "$GITHUB_STEP_SUMMARY"

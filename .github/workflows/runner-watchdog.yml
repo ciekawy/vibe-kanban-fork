@@ -34,36 +34,38 @@ jobs:
           GH_REPO_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
-          # ISO 8601 cutoff: now - 2 h
-          cutoff=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          echo "Cutoff (UTC): $cutoff"
+          # Cutoff: now minus 2 hours, as epoch seconds.
+          cutoff_epoch=$(date -u -d '2 hours ago' +%s)
+          echo "Cutoff (UTC): $(date -u -d "@$cutoff_epoch" --iso-8601=seconds)"
           echo "Repo ID:      $GH_REPO_ID"
 
           # Selector matches both Cyclenerd labels — never touches another
           # project's servers even if the same Hetzner project is shared.
           selector="type=github-runner,gh-repo-id=${GH_REPO_ID}"
-          mapfile -t orphans < <(
-            hcloud server list \
-              -l "$selector" \
-              -o noheader \
-              -o columns=id,name,created \
-              | awk -v cutoff="$cutoff" '$3 < cutoff {print $1" "$2}'
-          )
 
-          if [[ ${#orphans[@]} -eq 0 ]]; then
+          # Use JSON output and compare timestamps as epoch seconds. Avoids
+          # CLI table-format quirks (column-aligned timestamps that split on
+          # whitespace and cannot be lexically compared to ISO-8601 strings).
+          orphans_json=$(
+            hcloud server list -l "$selector" -o json \
+              | jq --argjson cutoff "$cutoff_epoch" \
+                  '[.[] | select((.created | fromdateiso8601) < $cutoff)
+                        | {id, name, created}]'
+          )
+          count=$(jq 'length' <<<"$orphans_json")
+
+          if [[ "$count" -eq 0 ]]; then
             echo "No orphan runners older than 2 h. ✅"
             exit 0
           fi
 
-          echo "Found ${#orphans[@]} orphan runner(s):"
-          printf '  %s\n' "${orphans[@]}"
+          echo "Found $count orphan runner(s):"
+          jq -r '.[] | "  id=\(.id) name=\(.name) created=\(.created)"' <<<"$orphans_json"
 
-          for entry in "${orphans[@]}"; do
-            id="${entry%% *}"
-            name="${entry#* }"
+          while IFS=$'\t' read -r id name; do
             echo "Deleting server id=$id name=$name"
             hcloud server delete "$id"
-          done
+          done < <(jq -r '.[] | [.id, .name] | @tsv' <<<"$orphans_json")
 
-          echo "::error::Watchdog deleted ${#orphans[@]} orphan runner(s) — investigate why delete-runner did not fire."
+          echo "::error::Watchdog deleted $count orphan runner(s) — investigate why delete-runner did not fire."
           exit 1

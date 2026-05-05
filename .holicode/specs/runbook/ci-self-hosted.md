@@ -76,26 +76,35 @@ shred -u /tmp/runner-pat.txt
 
 ## Cost expectation
 
-- **Server type:** `ccx23` — 4 vCPU dedicated AMD / 16 GB RAM / 80 GB NVMe / **€0.034/h**.
-- **Location:** `nbg1` (cheapest EU).
-- **Image:** `ubuntu-24.04` (stock; no pre-baked snapshot yet — separate follow-up).
-- Hetzner **rounds up to the full hour** on each VM. One PR that runs Test once = ~€0.034 regardless of whether it took 8 min or 55 min.
-- Re-runs and pushes each spin a fresh VM ⇒ a fresh hour billed.
-- Typical month at current PR cadence: **< €5**.
+> Prices below are the Germany / Finland (incl. `nbg1`) hourly rates from
+> Hetzner's [price-adjustment notice effective 2026-04-01][hcloud-pricing],
+> **excluding VAT**. Treat them as point-in-time — verify against the linked
+> page before quoting numbers in budget conversations.
 
-If after a few real runs `ccx23` is consistently CPU-bound, bump to **`cpx41`**
-(8 vCPU shared AMD / 16 GB / 240 GB NVMe / ~€0.042/h) by editing
-`server_type:` in `test.yml` `create-runner` job. If 16 GB is tight, **`ccx33`**
-(8 vCPU dedicated / 32 GB / ~€0.069/h) is the next step up.
+[hcloud-pricing]: https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/
+
+- **Server type:** `ccx23` — 4 vCPU dedicated AMD / 16 GB RAM / 80 GB NVMe / **€0.0505/h**.
+- **Location:** `nbg1` (Germany).
+- **Image:** `ubuntu-24.04` (stock; no pre-baked snapshot yet — separate follow-up).
+- Hetzner **rounds up to the full hour** on each VM. One PR that runs Test once = ~€0.0505 regardless of whether it took 8 min or 55 min.
+- Re-runs and pushes each spin a fresh VM ⇒ a fresh hour billed.
+- Typical month at current PR cadence (~100 runs/mo): **~€5** excl. VAT.
+
+If after a few real runs `ccx23` is consistently CPU-bound or RAM-tight, bump
+to **`ccx33`** (8 vCPU dedicated AMD / 32 GB / 240 GB NVMe — €0.1001/h on
+Germany/Finland) by editing `server_type:` in `test.yml` `create-runner` job.
+The shared-vCPU `cpx41` tier was previously suggested but is **USA-only** in
+Hetzner's catalogue, so it is not a viable alternative for the `nbg1`
+deployment.
 
 ## Failure modes & recovery
 
 | Symptom | What happened | Recovery |
 |---|---|---|
-| `create-runner` red | Hetzner outage, image unavailable, project quota hit, or `HCLOUD_TOKEN`/`RUNNER_PAT` invalid. | Main jobs skip on `runs-on: <missing label>`. `delete-runner` is gated on `needs.create-runner.result == 'success'` so it does NOT run (nothing to delete). Re-run after fixing the token / waiting on Hetzner. |
+| `create-runner` red | Hetzner outage, image unavailable, project quota hit, or `HCLOUD_TOKEN`/`RUNNER_PAT` invalid. | Each main job's `if:` requires `needs.create-runner.result == 'success'`, so all 7 main jobs cleanly **skip** (no fanned-out failures from an empty `runs-on` label). `delete-runner` is also gated on the same condition, so it does NOT run when there is nothing to destroy. Re-run after fixing the token / waiting on Hetzner. |
 | Main jobs queued indefinitely | Runner registered but VM didn't come up. | Wait for `create-runner` step `runner_wait` (default 10 min) to fail it. Cancel the workflow → `delete-runner` fires → VM cleaned up. |
 | `delete-runner` red | Token revoked, Hetzner API blip. | Watchdog mops up within 24 h. Inspect `delete-runner` logs and rerun manually via `workflow_dispatch` if needed. |
-| Watchdog red | Found and deleted orphan(s) → primary cleanup didn't fire. | Investigate the run referenced in the deleted server's name (`gh-runner-<random>`). Check whether ubuntu-latest pool was disrupted around that time. |
+| Watchdog red | Found and deleted orphan(s) → primary cleanup didn't fire. | Investigate the run referenced in the deleted server's name. Names follow `gh-runner-<repo_id>-<run_id>-<run_attempt>`, so the GitHub run is recoverable from the name alone. Check whether the ubuntu-latest pool was disrupted around that time. |
 | `RUNNER_PAT` expired | `create-runner` fails with HTTP 401 from GitHub when minting the registration token. | Calendar reminder should fire 7 days early. Rotate per "Setting / rotating secrets" above. |
 | Hetzner project budget exhausted | `hcloud server create` fails. Same recovery as Hetzner outage. Top up the project. |
 

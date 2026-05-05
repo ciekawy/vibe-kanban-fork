@@ -46,6 +46,12 @@ jobs:
           server_type: ccx23
           location: nbg1
           image: ubuntu-24.04
+          # Explicit unique name. Cyclenerd's default falls back to
+          # `gh-runner-$RANDOM` (16-bit), which is collision-prone within a
+          # Hetzner project shared with other repos. Including the repo id,
+          # run id, and run attempt makes collisions impossible and aids
+          # postmortem triage. Conforms to hostname rules: [a-zA-Z0-9_-].
+          name: gh-runner-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   changes:
     needs: create-runner
@@ -146,7 +152,10 @@ jobs:
 
   frontend-checks:
     needs: [create-runner, changes]
-    if: always() && (needs.changes.outputs.frontend == 'true' || needs.changes.result == 'skipped')
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.frontend == 'true' || needs.changes.result == 'skipped')
     runs-on: ${{ needs.create-runner.outputs.label }}
     steps:
       - uses: actions/checkout@v6
@@ -181,7 +190,10 @@ jobs:
 
   backend-schema-checks:
     needs: [create-runner, changes]
-    if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
     runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
@@ -207,6 +219,7 @@ jobs:
     needs: [create-runner, changes]
     if: >-
       always()
+      && needs.create-runner.result == 'success'
       && (needs.changes.outputs['backend-remote'] == 'true' || needs.changes.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ needs.create-runner.outputs.label }}
@@ -253,7 +266,10 @@ jobs:
 
   backend-clippy:
     needs: [create-runner, changes]
-    if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
     runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
@@ -277,7 +293,10 @@ jobs:
 
   backend-test:
     needs: [create-runner, changes]
-    if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
     runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
@@ -299,7 +318,10 @@ jobs:
 
   tauri-checks:
     needs: [create-runner, changes]
-    if: always() && (needs.changes.outputs.tauri == 'true' || needs.changes.result == 'skipped')
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.tauri == 'true' || needs.changes.result == 'skipped')
     runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"

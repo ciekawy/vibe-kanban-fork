@@ -21,11 +21,35 @@ env:
   NODE_VERSION: 22
   PNPM_VERSION: 10.13.1
   RUST_TOOLCHAIN: nightly-2025-12-04
-  RUNNER_LABEL: &runner_label blacksmith-16vcpu-ubuntu-2404
+  # Static descriptor used only to namespace caches; the actual runner label is
+  # dynamic per run (see `create-runner` job output).
+  RUNNER_LABEL: hetzner-ccx23-nbg1
 
 jobs:
+  # Provision an ephemeral Hetzner Cloud VM and register it as a self-hosted
+  # GitHub Actions runner. The VM is destroyed in `delete-runner` regardless of
+  # job outcome. See .holicode/specs/runbook/ci-self-hosted.md for the runbook.
+  create-runner:
+    runs-on: ubuntu-latest
+    outputs:
+      label: ${{ steps.start.outputs.label }}
+      server_id: ${{ steps.start.outputs.server_id }}
+    steps:
+      - name: Provision Hetzner runner
+        id: start
+        # Cyclenerd/hcloud-github-runner v1.4.0 — pinned by full SHA.
+        uses: Cyclenerd/hcloud-github-runner@54da4707b01dfca5dd38cd15cde4afcd950f2b4a
+        with:
+          mode: create
+          github_token: ${{ secrets.RUNNER_PAT }}
+          hcloud_token: ${{ secrets.HCLOUD_TOKEN }}
+          server_type: ccx23
+          location: nbg1
+          image: ubuntu-24.04
+
   changes:
-    runs-on: *runner_label
+    needs: create-runner
+    runs-on: ${{ needs.create-runner.outputs.label }}
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -121,9 +145,9 @@ jobs:
               - '.github/actions/**'
 
   frontend-checks:
-    needs: changes
+    needs: [create-runner, changes]
     if: always() && (needs.changes.outputs.frontend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    runs-on: ${{ needs.create-runner.outputs.label }}
     steps:
       - uses: actions/checkout@v6
 
@@ -156,9 +180,9 @@ jobs:
             "./scripts/check-legacy-frontend-paths.sh"
 
   backend-schema-checks:
-    needs: changes
+    needs: [create-runner, changes]
     if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -180,12 +204,12 @@ jobs:
         run: npm run prepare-db:check
 
   backend-remote-checks:
-    needs: changes
+    needs: [create-runner, changes]
     if: >-
       always()
       && (needs.changes.outputs['backend-remote'] == 'true' || needs.changes.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: *runner_label
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -228,9 +252,9 @@ jobs:
         run: npm run remote:prepare-db:check
 
   backend-clippy:
-    needs: changes
+    needs: [create-runner, changes]
     if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -252,9 +276,9 @@ jobs:
           wait $pid_fmt
 
   backend-test:
-    needs: changes
+    needs: [create-runner, changes]
     if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -274,9 +298,9 @@ jobs:
         run: cargo nextest run --workspace --exclude vibe-kanban-tauri
 
   tauri-checks:
-    needs: changes
+    needs: [create-runner, changes]
     if: always() && (needs.changes.outputs.tauri == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -302,3 +326,28 @@ jobs:
           cargo fmt --all --manifest-path crates/tauri-app/Cargo.toml -- --check
           cargo clippy --all-targets --manifest-path crates/tauri-app/Cargo.toml -- -D warnings
           cargo check -p vibe-kanban-tauri
+
+  # Tear down the Hetzner VM and deregister the runner. Runs on success,
+  # failure, AND cancellation. The runner-watchdog workflow is the safety net
+  # for the rare case this job itself is disrupted.
+  delete-runner:
+    needs:
+      - create-runner
+      - changes
+      - frontend-checks
+      - backend-schema-checks
+      - backend-remote-checks
+      - backend-clippy
+      - backend-test
+      - tauri-checks
+    if: ${{ always() && needs.create-runner.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Destroy Hetzner runner
+        uses: Cyclenerd/hcloud-github-runner@54da4707b01dfca5dd38cd15cde4afcd950f2b4a
+        with:
+          mode: delete
+          github_token: ${{ secrets.RUNNER_PAT }}
+          hcloud_token: ${{ secrets.HCLOUD_TOKEN }}
+          name: ${{ needs.create-runner.outputs.label }}
+          server_id: ${{ needs.create-runner.outputs.server_id }}

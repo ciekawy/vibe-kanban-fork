@@ -1,0 +1,69 @@
+name: Runner Watchdog
+
+# Safety net for the Hetzner ephemeral-runner setup in test.yml.
+# If the `delete-runner` job is cancelled (e.g. ubuntu-latest pool disruption)
+# a Hetzner VM may leak. This workflow finds and destroys any VM older than
+# 2 h that carries the labels we set on creation, and fails the run when it
+# does so — so it shows up red in the Actions tab and is investigated.
+#
+# Cyclenerd's action labels each server with `type=github-runner` and
+# `gh-repo-id=<numeric repo id>` (see create-server.template.json upstream).
+# We narrow on both so this workflow never touches another project's servers.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  cleanup-orphans:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install hcloud CLI
+        run: |
+          set -euo pipefail
+          HCLOUD_VERSION=1.51.0
+          curl -fsSL "https://github.com/hetznercloud/cli/releases/download/v${HCLOUD_VERSION}/hcloud-linux-amd64.tar.gz" \
+            | tar -xz hcloud
+          sudo install -m 0755 hcloud /usr/local/bin/hcloud
+          hcloud version
+
+      - name: List and destroy orphan runners
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          GH_REPO_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          # ISO 8601 cutoff: now - 2 h
+          cutoff=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          echo "Cutoff (UTC): $cutoff"
+          echo "Repo ID:      $GH_REPO_ID"
+
+          # Selector matches both Cyclenerd labels — never touches another
+          # project's servers even if the same Hetzner project is shared.
+          selector="type=github-runner,gh-repo-id=${GH_REPO_ID}"
+          mapfile -t orphans < <(
+            hcloud server list \
+              -l "$selector" \
+              -o noheader \
+              -o columns=id,name,created \
+              | awk -v cutoff="$cutoff" '$3 < cutoff {print $1" "$2}'
+          )
+
+          if [[ ${#orphans[@]} -eq 0 ]]; then
+            echo "No orphan runners older than 2 h. ✅"
+            exit 0
+          fi
+
+          echo "Found ${#orphans[@]} orphan runner(s):"
+          printf '  %s\n' "${orphans[@]}"
+
+          for entry in "${orphans[@]}"; do
+            id="${entry%% *}"
+            name="${entry#* }"
+            echo "Deleting server id=$id name=$name"
+            hcloud server delete "$id"
+          done
+
+          echo "::error::Watchdog deleted ${#orphans[@]} orphan runner(s) — investigate why delete-runner did not fire."
+          exit 1

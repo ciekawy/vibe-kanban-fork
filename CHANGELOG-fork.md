@@ -14,6 +14,8 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.45] - 2026-05-05
+
 ### Added
 
 - **Opus 4.7 support** in the Claude executor, including a 1M-context variant

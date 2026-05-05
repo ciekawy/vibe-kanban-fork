@@ -291,13 +291,18 @@ export function useExecutorConfig({
   );
 
   // Model selector updates individual override fields (merge into existing).
-  // Changing model clears reasoning selection; other overrides are independent.
+  // Changing model clears reasoning + context-variant selection; other overrides
+  // are independent. Stale selections would otherwise reach apply_overrides
+  // and produce invalid CLI strings like "haiku[1m]".
   const setOverrides = useCallback(
     (partial: Partial<ExecutorConfig>) => {
       setUserSelections((prev) => {
         const next = { ...prev, ...partial };
         if ('model_id' in partial && !('reasoning_id' in partial)) {
           delete next.reasoning_id;
+        }
+        if ('model_id' in partial && !('context_variant_id' in partial)) {
+          delete next.context_variant_id;
         }
         const persistedConfig = executor.effective
           ? {

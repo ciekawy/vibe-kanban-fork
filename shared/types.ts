@@ -540,27 +540,32 @@ export type McpConfig = { servers: { [key in string]?: JsonValue }, servers_path
 
 export type ExecutorActionType = { "type": "CodingAgentInitialRequest" } & CodingAgentInitialRequest | { "type": "CodingAgentFollowUpRequest" } & CodingAgentFollowUpRequest | { "type": "ScriptRequest" } & ScriptRequest | { "type": "ReviewRequest" } & ReviewRequest;
 
-export type ExecutorConfig = { 
+export type ExecutorConfig = {
 /**
  * The executor type (e.g., CLAUDE_CODE, AMP)
  */
-executor: BaseCodingAgent, 
+executor: BaseCodingAgent,
 /**
  * Optional variant/preset name (e.g., "PLAN", "ROUTER")
  */
-variant?: string | null, 
+variant?: string | null,
 /**
- * Model override (e.g., "anthropic/claude-sonnet-4-20250514")
+ * Model identifier (no context suffix), e.g. "opus", "opus-4-7".
  */
-model_id?: string | null, 
+model_id?: string | null,
+/**
+ * Selected context-window variant (e.g. "1m"). None ⇒ model default.
+ * Legacy configs storing "opus[1m]" in model_id are split on deserialize.
+ */
+context_variant_id?: string | null,
 /**
  * Agent mode override
  */
-agent_id?: string | null, 
+agent_id?: string | null,
 /**
  * Reasoning effort override (e.g., "high", "medium")
  */
-reasoning_id?: string | null, 
+reasoning_id?: string | null,
 /**
  * Permission policy override
  */
@@ -753,19 +758,38 @@ export type ToolStatus = { "status": "created" } | { "status": "success" } | { "
 
 export type PatchType = { "type": "NORMALIZED_ENTRY", "content": NormalizedEntry } | { "type": "STDOUT", "content": string } | { "type": "STDERR", "content": string } | { "type": "DIFF", "content": Diff };
 
-export type ModelInfo = { 
+export type ContextVariant = {
 /**
- * Model identifier
+ * Stable identifier, e.g. "default" or "1m".
  */
-id: string, 
+id: string,
+/**
+ * Human label, e.g. "Default" or "1M context".
+ */
+label: string,
+/**
+ * Approximate token capacity.
+ */
+token_capacity: number,
+is_default: boolean, };
+
+export type ModelInfo = {
+/**
+ * Model identifier (no context suffix), e.g. "opus-4-7", "sonnet".
+ */
+id: string,
 /**
  * Display name
  */
-name: string, 
+name: string,
 /**
  * Provider this model belongs to
  */
-provider_id?: string | null, 
+provider_id?: string | null,
+/**
+ * Available context-window variants. Empty means single default context.
+ */
+context_variants: Array<ContextVariant>,
 /**
  * Configurable reasoning options if supported
  */

@@ -117,21 +117,60 @@ impl std::fmt::Display for ExecutorProfileId {
     }
 }
 
+/// Splits a legacy bracket model ID like `"opus[1m]"` into `("opus", "1m")`.
+/// Returns `None` if the string has no bracket suffix.
+fn split_bracket_model_id(id: &str) -> Option<(String, String)> {
+    let open = id.rfind('[')?;
+    let close = id.rfind(']')?;
+    if close != id.len() - 1 || close <= open {
+        return None;
+    }
+    let base = id[..open].trim().to_string();
+    let variant = id[open + 1..close].trim().to_string();
+    if base.is_empty() || variant.is_empty() {
+        return None;
+    }
+    Some((base, variant))
+}
+
+// Private helper used by serde `from` impl.
+#[derive(Deserialize)]
+struct RawExecutorConfig {
+    #[serde(alias = "profile", deserialize_with = "de_base_coding_agent_kebab")]
+    executor: BaseCodingAgent,
+    #[serde(default)]
+    variant: Option<String>,
+    #[serde(default)]
+    model_id: Option<String>,
+    #[serde(default)]
+    context_variant_id: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    reasoning_id: Option<String>,
+    #[serde(default)]
+    permission_policy: Option<PermissionPolicy>,
+}
+
 /// Unified executor identity + user-selectable overrides.
 ///
 /// This is the single object that flows through API requests, action types,
 /// scratch persistence, and frontend state whenever an executor is used.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Clone, Serialize, PartialEq, TS)]
+#[serde(from = "RawExecutorConfig")]
 pub struct ExecutorConfig {
     /// The executor type (e.g., CLAUDE_CODE, AMP)
-    #[serde(alias = "profile", deserialize_with = "de_base_coding_agent_kebab")]
     pub executor: BaseCodingAgent,
     /// Optional variant/preset name (e.g., "PLAN", "ROUTER")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// Model override (e.g., "anthropic/claude-sonnet-4-20250514")
+    /// Model identifier (no context suffix), e.g. "opus", "opus-4-7".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// Selected context-window variant (e.g. "1m"). None ⇒ model default.
+    /// Legacy configs storing "opus[1m]" in model_id are split on deserialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_variant_id: Option<String>,
     /// Agent mode override
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -143,6 +182,37 @@ pub struct ExecutorConfig {
     pub permission_policy: Option<PermissionPolicy>,
 }
 
+impl<'de> Deserialize<'de> for ExecutorConfig {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Ok(ExecutorConfig::from(RawExecutorConfig::deserialize(de)?))
+    }
+}
+
+impl From<RawExecutorConfig> for ExecutorConfig {
+    fn from(raw: RawExecutorConfig) -> Self {
+        // Split legacy "opus[1m]" into model_id="opus", context_variant_id="1m"
+        // only when the caller hasn't already set context_variant_id explicitly.
+        let (model_id, context_variant_id) = match raw.model_id {
+            Some(ref id) if raw.context_variant_id.is_none() => {
+                match split_bracket_model_id(id) {
+                    Some((base, variant)) => (Some(base), Some(variant)),
+                    None => (raw.model_id.clone(), None),
+                }
+            }
+            other => (other, raw.context_variant_id),
+        };
+        Self {
+            executor: raw.executor,
+            variant: raw.variant,
+            model_id,
+            context_variant_id,
+            agent_id: raw.agent_id,
+            reasoning_id: raw.reasoning_id,
+            permission_policy: raw.permission_policy,
+        }
+    }
+}
+
 impl ExecutorConfig {
     /// Create from just an executor (default variant, no overrides)
     pub fn new(executor: BaseCodingAgent) -> Self {
@@ -150,6 +220,7 @@ impl ExecutorConfig {
             executor,
             variant: None,
             model_id: None,
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: None,
             permission_policy: None,
@@ -167,6 +238,7 @@ impl ExecutorConfig {
     /// Returns true if any override field is set
     pub fn has_overrides(&self) -> bool {
         self.model_id.is_some()
+            || self.context_variant_id.is_some()
             || self.agent_id.is_some()
             || self.reasoning_id.is_some()
             || self.permission_policy.is_some()
@@ -179,6 +251,7 @@ impl From<ExecutorProfileId> for ExecutorConfig {
             executor: id.executor,
             variant: id.variant,
             model_id: None,
+            context_variant_id: None,
             agent_id: None,
             reasoning_id: None,
             permission_policy: None,

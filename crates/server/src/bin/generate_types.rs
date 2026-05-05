@@ -253,6 +253,7 @@ fn generate_types_content() -> String {
         executors::logs::ToolResultValueType::decl(),
         executors::logs::ToolStatus::decl(),
         executors::logs::utils::patch::PatchType::decl(),
+        executors::model_selector::ContextVariant::decl(),
         executors::model_selector::ModelInfo::decl(),
         executors::model_selector::ReasoningOption::decl(),
         executors::model_selector::ModelProvider::decl(),

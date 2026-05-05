@@ -29,6 +29,7 @@ import {
   resolveDefaultModelId,
   isModelAvailable,
   resolveDefaultReasoningId,
+  getSelectedContextVariant,
 } from '@/shared/lib/modelSelector';
 import { profilesApi } from '@/shared/lib/api';
 import { useUserSystem } from '@/shared/hooks/useUserSystem';
@@ -218,6 +219,12 @@ export function ModelSelectorContainer({
     recentReasoningId ??
     resolveDefaultReasoningId(selectedModel?.reasoning_options ?? []);
 
+  const selectedContextVariant = getSelectedContextVariant(
+    selectedModel,
+    executorConfig?.context_variant_id
+  );
+  const contextVariants = selectedModel?.context_variants ?? [];
+
   const defaultAgentId =
     config?.agents.find((entry) => entry.is_default)?.id ?? null;
 
@@ -323,6 +330,10 @@ export function ModelSelectorContainer({
   const handleReasoningSelect = (reasoningId: string | null) => {
     onOverrideChange({ reasoning_id: reasoningId });
     pendingReasoningRef.current = reasoningId;
+  };
+
+  const handleContextVariantSelect = (variantId: string | null) => {
+    onOverrideChange({ context_variant_id: variantId });
   };
 
   const handleAgentSelect = (id: string | null) => {
@@ -493,6 +504,37 @@ export function ModelSelectorContainer({
           onExpandedProviderIdChange={setExpandedProviderId}
           resolvedTheme={resolvedTheme}
         />
+      )}
+
+      {contextVariants.length > 1 && (
+        <DropdownMenu>
+          <DropdownMenuTriggerButton
+            size="sm"
+            label={selectedContextVariant?.label ?? contextVariants[0]?.label}
+          />
+          <DropdownMenuContent align="start">
+            <DropdownMenuLabel>
+              {t('modelSelector.contextWindow')}
+            </DropdownMenuLabel>
+            {contextVariants.map((variant) => (
+              <DropdownMenuItem
+                key={variant.id}
+                icon={
+                  variant.id === (selectedContextVariant?.id ?? contextVariants[0]?.id)
+                    ? CheckIcon
+                    : undefined
+                }
+                onClick={() =>
+                  handleContextVariantSelect(
+                    variant.is_default ? null : variant.id
+                  )
+                }
+              >
+                {variant.label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
 
       {permissionPolicy && config.permissions.length > 0 && (

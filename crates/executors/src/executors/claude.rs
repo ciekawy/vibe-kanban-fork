@@ -352,7 +352,13 @@ fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscovered
 impl StandardCodingAgentExecutor for ClaudeCode {
     fn apply_overrides(&mut self, executor_config: &ExecutorConfig) {
         if let Some(model_id) = &executor_config.model_id {
-            self.model = Some(model_id.clone());
+            // Reconstruct "model[variant]" form for the Claude CLI when a
+            // non-default context variant is selected.
+            let resolved = match &executor_config.context_variant_id {
+                Some(cv) if cv != "default" => format!("{model_id}[{cv}]"),
+                _ => model_id.clone(),
+            };
+            self.model = Some(resolved);
         }
         if let Some(agent) = &executor_config.agent_id {
             self.agent = Some(agent.clone());

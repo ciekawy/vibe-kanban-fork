@@ -1,4 +1,5 @@
 import type {
+  ContextVariant,
   ModelInfo,
   ModelSelectorConfig,
   ReasoningOption,
@@ -89,6 +90,7 @@ export function appendPresetModel(
         id: modelId,
         name: modelId,
         provider_id: providerId,
+        context_variants: [],
         reasoning_options: [],
       },
       ...config.models,
@@ -145,4 +147,27 @@ export function resolveDefaultReasoningId(
   return (
     options.find((option) => option.is_default)?.id ?? options[0]?.id ?? null
   );
+}
+
+export function getDefaultContextVariant(
+  model: ModelInfo | null
+): ContextVariant | null {
+  if (!model?.context_variants?.length) return null;
+  return (
+    model.context_variants.find((v) => v.is_default) ??
+    model.context_variants[0] ??
+    null
+  );
+}
+
+export function getSelectedContextVariant(
+  model: ModelInfo | null,
+  selectedId: string | null | undefined
+): ContextVariant | null {
+  if (!model?.context_variants?.length) return null;
+  if (selectedId) {
+    const match = model.context_variants.find((v) => v.id === selectedId);
+    if (match) return match;
+  }
+  return getDefaultContextVariant(model);
 }

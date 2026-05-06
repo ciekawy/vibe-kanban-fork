@@ -69,13 +69,43 @@ jobs:
             set -euxo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
+            # Kitchen-sink toolchain for the bare ubuntu-24.04 cloud image.
+            # Stock Hetzner image only ships curl/git/gzip/jq/tar; everything
+            # below was identified by scanning Cargo.lock for *-sys crates and
+            # accumulating round-by-round when CI surfaced a missing piece.
+            # Installing once per VM lifetime is cheaper than re-running
+            # apt-get on every job.
+            #
+            # Why each package is here:
+            #   build-essential:     gcc/g++/make/cc for cargo build-script linking
+            #   pkg-config:          standard for *-sys crates locating libs
+            #   libssl-dev:          openssl-sys, reqwest with native-tls
+            #   libsqlite3-dev:      libsqlite3-sys (with USE_PKG_CONFIG)
+            #   libpq-dev:           sqlx postgres driver (when used)
+            #   libclang-dev,clang:  bindgen runtime — libsqlite3-sys 0.30+,
+            #                        aws-lc-sys, etc. need libclang.so
+            #   cmake:               aws-lc-sys, sccache, libgit2-sys when not bundled
+            #   zlib1g-dev:          libz-sys when not bundled
+            #   libffi-dev:          occasional Rust/Python FFI builds
+            #   perl:                aws-lc-sys / openssl-sys build scripts
+            #   xz-utils,unzip:      misc tarball/zip handling in actions
+            #   ca-certificates,curl: misc tooling
             apt-get install -y --no-install-recommends \
               build-essential \
               pkg-config \
               libssl-dev \
               libsqlite3-dev \
-              ca-certificates \
-              unzip
+              libpq-dev \
+              libclang-dev \
+              clang \
+              cmake \
+              zlib1g-dev \
+              libffi-dev \
+              perl \
+              xz-utils \
+              unzip \
+              curl \
+              ca-certificates
 
   changes:
     needs: create-runner

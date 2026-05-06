@@ -14,6 +14,36 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.46] - 2026-05-06
+
+### Fixed
+
+- **Synced missing upstream migration** `20260311000000_add_tracked_prs.sql`
+  into `crates/db/migrations/`. The migration creates the `pull_requests`
+  table and migrates PR rows out of `merges`. It was present on
+  `BloopAI/vibe-kanban@main` but never made it into the fork during a
+  prior upstream merge — likely a merge-resolution drop. Symptom on
+  fork v0.1.45: any user who had already applied this migration via an
+  upstream binary saw `Deployment(Sqlx(Migrate(VersionMissing(20260311000000))))`
+  on startup. With the migration restored, fork is in sync with the
+  upstream migration line at the dates surrounding the file.
+
+### CI / release pipeline
+
+This is the first fork release whose tarball ships from the
+`@ciekawy/vibe-kanban` Hetzner-validated CI baseline (VIB-80 Test
+workflow merged into main; `release-fork.yml` continues to run on
+`ubuntu-latest` until VIB-85 lands). The v0.1.45 tag line is skipped
+on the npm registry — `0.1.46` is the first version to actually publish.
+
+### Operational note
+
+If you have a pre-existing local DB at
+`~/.local/share/vibe-kanban/db.v2.sqlite` that includes the
+`20260311000000` row in `_sqlx_migrations` (typical for users who
+ran upstream BloopAI before installing the fork), v0.1.46 boots
+without any DB reset. v0.1.45 would have failed.
+
 ## [0.1.45] - 2026-05-05
 
 ### Added

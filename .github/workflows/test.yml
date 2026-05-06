@@ -59,6 +59,23 @@ jobs:
           # run id, and run attempt makes collisions impossible and aids
           # postmortem triage. Conforms to hostname rules: [a-zA-Z0-9_-].
           name: gh-runner-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Stock Hetzner ubuntu-24.04 cloud image only ships
+          # curl/git/gzip/jq/tar (per Cyclenerd cloud-init.template.yml).
+          # Cargo build-script linking and several native deps need a full
+          # C toolchain + pkg-config + openssl/sqlite headers. Installing
+          # here (cloud-init runcmd, before the runner registers) is faster
+          # and cheaper than re-running apt-get on every job.
+          pre_runner_script: |
+            set -euxo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              build-essential \
+              pkg-config \
+              libssl-dev \
+              libsqlite3-dev \
+              ca-certificates \
+              unzip
 
   changes:
     needs: create-runner

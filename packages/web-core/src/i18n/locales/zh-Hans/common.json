@@ -512,7 +512,8 @@
     "permissionPlan": "计划",
     "agent": "代理",
     "default": "默认",
-    "model": "模型"
+    "model": "模型",
+    "contextWindow": "上下文窗口"
   },
   "syncError": {
     "networkErrors": "网络错误",

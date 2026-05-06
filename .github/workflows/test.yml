@@ -11,6 +11,14 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      keep_runner:
+        description: >-
+          Skip delete-runner so the Hetzner VM stays alive after jobs finish.
+          Useful for SSH-debugging the runner image. The watchdog will reap
+          orphans after 2h regardless. Manual cleanup: `hcloud server delete <id>`.
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,11 +29,126 @@ env:
   NODE_VERSION: 22
   PNPM_VERSION: 10.13.1
   RUST_TOOLCHAIN: nightly-2025-12-04
-  RUNNER_LABEL: &runner_label blacksmith-8vcpu-ubuntu-2404
+  # Static descriptor used only to namespace caches; the actual runner label is
+  # dynamic per run (see `create-runner` job output).
+  RUNNER_LABEL: hetzner-ccx23-nbg1
+  # Cyclenerd's cloud-init starts the actions-runner under root with
+  # RUNNER_ALLOW_RUNASROOT=1 but without exporting HOME. Several actions
+  # (notably taiki-e/cache-cargo-install-action's pre.sh) use `set -u` and
+  # reference $HOME directly, which fails with "HOME: unbound variable".
+  # Hosted runners always have HOME set; on Cyclenerd-provisioned VMs we
+  # have to set it ourselves.
+  HOME: /root
 
 jobs:
+  # Provision an ephemeral Hetzner Cloud VM and register it as a self-hosted
+  # GitHub Actions runner. The VM is destroyed in `delete-runner` regardless of
+  # job outcome. See .holicode/specs/runbook/ci-self-hosted.md for the runbook.
+  create-runner:
+    runs-on: ubuntu-latest
+    outputs:
+      label: ${{ steps.start.outputs.label }}
+      server_id: ${{ steps.start.outputs.server_id }}
+    steps:
+      - name: Provision Hetzner runner
+        id: start
+        # Cyclenerd/hcloud-github-runner v1.4.0 — pinned by full SHA.
+        uses: Cyclenerd/hcloud-github-runner@54da4707b01dfca5dd38cd15cde4afcd950f2b4a
+        with:
+          mode: create
+          github_token: ${{ secrets.RUNNER_PAT }}
+          hcloud_token: ${{ secrets.HCLOUD_TOKEN }}
+          server_type: ccx23
+          location: nbg1
+          image: ubuntu-24.04
+          # Explicit unique name. Cyclenerd's default falls back to
+          # `gh-runner-$RANDOM` (16-bit), which is collision-prone within a
+          # Hetzner project shared with other repos. Including the repo id,
+          # run id, and run attempt makes collisions impossible and aids
+          # postmortem triage. Conforms to hostname rules: [a-zA-Z0-9_-].
+          name: gh-runner-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # SSH key injected at boot via Hetzner cloud-init metadata, so
+          # that maintainers can `ssh root@<ip>` to debug the running VM
+          # (especially useful with `workflow_dispatch.inputs.keep_runner=
+          # true`). The variable holds a Hetzner SSH-key id (an integer);
+          # IDs are not secrets — keys themselves live in Hetzner's project.
+          ssh_key: ${{ vars.HCLOUD_SSH_KEY_ID }}
+          # Stock Hetzner ubuntu-24.04 cloud image only ships
+          # curl/git/gzip/jq/tar (per Cyclenerd cloud-init.template.yml).
+          # Cargo build-script linking and several native deps need a full
+          # C toolchain + pkg-config + openssl/sqlite headers. Installing
+          # here (cloud-init runcmd, before the runner registers) is faster
+          # and cheaper than re-running apt-get on every job.
+          pre_runner_script: |
+            set -euxo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            # Kitchen-sink toolchain for the bare ubuntu-24.04 cloud image.
+            # Stock Hetzner image only ships curl/git/gzip/jq/tar; everything
+            # below was identified by scanning Cargo.lock for *-sys crates and
+            # accumulating round-by-round when CI surfaced a missing piece.
+            # Installing once per VM lifetime is cheaper than re-running
+            # apt-get on every job.
+            #
+            # Why each package is here:
+            #   build-essential:     gcc/g++/make/cc for cargo build-script linking
+            #   pkg-config:          standard for *-sys crates locating libs
+            #   libssl-dev:          openssl-sys, reqwest with native-tls
+            #   libsqlite3-dev:      libsqlite3-sys (with USE_PKG_CONFIG)
+            #   libpq-dev:           sqlx postgres driver (when used)
+            #   libclang-dev,clang:  bindgen runtime — libsqlite3-sys 0.30+,
+            #                        aws-lc-sys, etc. need libclang.so
+            #   cmake:               aws-lc-sys, sccache, libgit2-sys when not bundled
+            #   zlib1g-dev:          libz-sys when not bundled
+            #   libffi-dev:          occasional Rust/Python FFI builds
+            #   perl:                aws-lc-sys / openssl-sys build scripts
+            #   xz-utils,unzip:      misc tarball/zip handling in actions
+            #   ca-certificates,curl: misc tooling
+            apt-get install -y --no-install-recommends \
+              build-essential \
+              pkg-config \
+              libssl-dev \
+              libsqlite3-dev \
+              libpq-dev \
+              libclang-dev \
+              clang \
+              cmake \
+              zlib1g-dev \
+              libffi-dev \
+              perl \
+              xz-utils \
+              unzip \
+              curl \
+              ca-certificates
+
+      - name: Print SSH access info
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          SERVER_ID: ${{ steps.start.outputs.server_id }}
+        run: |
+          set -euo pipefail
+          ip=$(
+            curl -fsSL -H "Authorization: Bearer $HCLOUD_TOKEN" \
+              "https://api.hetzner.cloud/v1/servers/$SERVER_ID" \
+            | jq -r '.server.public_net.ipv4.ip'
+          )
+          {
+            echo '### Hetzner runner SSH info'
+            echo
+            echo "- name:       \`${{ steps.start.outputs.label }}\`"
+            echo "- server_id:  \`$SERVER_ID\`"
+            echo "- ssh:        \`ssh root@$ip\`"
+            echo
+            if [[ '${{ inputs.keep_runner }}' == 'true' ]]; then
+              echo '> ⚠️  `keep_runner=true` — VM will persist after jobs finish.'
+              echo '> Manual cleanup: `hcloud server delete '"$SERVER_ID"'` (watchdog reaps after 2h).'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=SSH access::ssh root@$ip  (server $SERVER_ID, name ${{ steps.start.outputs.label }})"
+
   changes:
-    runs-on: *runner_label
+    needs: create-runner
+    runs-on: ${{ needs.create-runner.outputs.label }}
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -33,10 +156,15 @@ jobs:
     outputs:
       frontend: ${{ steps.filter.outputs.frontend }}
       backend: ${{ steps.filter.outputs.backend }}
-      backend-remote: ${{ steps.filter.outputs['backend-remote'] }}
-      tauri: ${{ steps.filter.outputs.tauri }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Preserve target/ + node_modules/ between jobs on the same
+          # self-hosted VM. Default `clean: true` runs `git clean -ffdx`
+          # which wipes both. Combined with the shared `backend-shared-…`
+          # rust-cache key below, job N benefits from job N-1's compile
+          # output instead of redoing the same crates from scratch.
+          clean: false
       - uses: dorny/paths-filter@0bc4621a3135347011ad047f9ecf449bf72ce2bd # v3.0.0
         id: filter
         with:
@@ -80,52 +208,23 @@ jobs:
               - '.cargo/**'
               - '.github/workflows/test.yml'
               - '.github/actions/**'
-            backend-remote:
-              - 'crates/remote/**'
-              - 'crates/relay-tunnel/**'
-              - 'crates/api-types/**'
-              - 'crates/utils/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'shared/**'
-              - 'rustfmt.toml'
-              - 'rust-toolchain.toml'
-              - '.cargo/**'
-              - 'pnpm-lock.yaml'
-              - 'package.json'
-              - '.github/workflows/test.yml'
-              - '.github/actions/**'
-            tauri:
-              - 'crates/tauri-app/**'
-              - 'crates/api-types/**'
-              - 'crates/db/**'
-              - 'crates/deployment/**'
-              - 'crates/executors/**'
-              - 'crates/git/**'
-              - 'crates/local-deployment/**'
-              - 'crates/mcp/**'
-              - 'crates/review/**'
-              - 'crates/server/**'
-              - 'crates/services/**'
-              - 'crates/utils/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rustfmt.toml'
-              - 'rust-toolchain.toml'
-              - '.cargo/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - '.npmrc'
-              - '.github/workflows/test.yml'
-              - '.github/actions/**'
 
   frontend-checks:
-    needs: changes
-    if: always() && (needs.changes.outputs.frontend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    needs: [create-runner, changes]
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.frontend == 'true' || needs.changes.result == 'skipped')
+    runs-on: ${{ needs.create-runner.outputs.label }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Preserve target/ + node_modules/ between jobs on the same
+          # self-hosted VM. Default `clean: true` runs `git clean -ffdx`
+          # which wipes both. Combined with the shared `backend-shared-…`
+          # rust-cache key below, job N benefits from job N-1's compile
+          # output instead of redoing the same crates from scratch.
+          clean: false
 
       - name: Setup Node
         uses: ./.github/actions/setup-node
@@ -156,20 +255,35 @@ jobs:
             "./scripts/check-legacy-frontend-paths.sh"
 
   backend-schema-checks:
-    needs: changes
-    if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    needs: [create-runner, changes]
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Preserve target/ + node_modules/ between jobs on the same
+          # self-hosted VM. Default `clean: true` runs `git clean -ffdx`
+          # which wipes both. Combined with the shared `backend-shared-…`
+          # rust-cache key below, job N benefits from job N-1's compile
+          # output instead of redoing the same crates from scratch.
+          clean: false
 
       - name: Setup Rust
         uses: ./.github/actions/cargo-checks-common-setup
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-key: backend-schema-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
+          # Shared cache across all backend-* jobs — they all compile the
+          # same workspace and only differ in what artifacts are produced
+          # (check vs clippy vs test). Swatinem/rust-cache writes once
+          # (first job) and the rest read from it, eliminating the previous
+          # 3× redundant rebuild of proc-macro2/serde/quote/libc/etc.
+          cache-key: backend-shared-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
           setup-node: 'true'
           setup-sqlx-cli: 'true'
 
@@ -179,70 +293,39 @@ jobs:
       - name: Sqlx checks
         run: npm run prepare-db:check
 
-  backend-remote-checks:
-    needs: changes
-    if: >-
-      always()
-      && (needs.changes.outputs['backend-remote'] == 'true' || needs.changes.result == 'skipped')
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: *runner_label
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Setup Rust
-        uses: ./.github/actions/cargo-checks-common-setup
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-          cache-key: backend-remote-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
-          setup-node: 'true'
-          setup-sqlx-cli: 'true'
-
-      - name: Setup SSH Agent for private dependencies
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.VK_PRIVATE_DEPLOY_KEY }}
-
-      - name: Check remote Cargo.lock is consistent
-        run: |
-          cargo metadata --locked --format-version 1 --manifest-path crates/remote/Cargo.toml > /dev/null
-          cargo metadata --locked --format-version 1 --manifest-path crates/relay-tunnel/Cargo.toml > /dev/null
-
-      - name: Check formatting
-        run: |
-          cargo fmt --all --manifest-path crates/remote/Cargo.toml -- --check
-          cargo fmt --all --manifest-path crates/relay-tunnel/Cargo.toml -- --check
-
-      - name: Run Clippy
-        run: |
-          cargo clippy --all-targets --manifest-path crates/remote/Cargo.toml -- -D warnings
-          cargo clippy --all-targets --manifest-path crates/relay-tunnel/Cargo.toml -- -D warnings
-
-      - name: Check generated types
-        run: npm run remote:generate-types:check
-
-      - name: Sqlx checks
-        run: npm run remote:prepare-db:check
+  # NOTE: `backend-remote-checks` was removed in this fork. The job validated
+  # `crates/remote/` and `crates/relay-tunnel/` (BloopAI's hosted-relay code,
+  # which is its own cargo workspace and pulls a private SSH-only billing
+  # crate from BloopAI/vibe-kanban-private). This fork does not deploy the
+  # remote backend, so we don't gate PRs on its compile/lint state.
+  # Restore from git history if/when the fork starts shipping remote.
 
   backend-clippy:
-    needs: changes
-    if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    needs: [create-runner, changes]
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Preserve target/ + node_modules/ between jobs on the same
+          # self-hosted VM. Default `clean: true` runs `git clean -ffdx`
+          # which wipes both. Combined with the shared `backend-shared-…`
+          # rust-cache key below, job N benefits from job N-1's compile
+          # output instead of redoing the same crates from scratch.
+          clean: false
 
       - name: Setup Rust
         uses: ./.github/actions/cargo-checks-common-setup
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
-          cache-key: backend-clippy-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
+          cache-key: backend-shared-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
 
       - name: Run Clippy and fmt checks
         run: |
@@ -252,20 +335,30 @@ jobs:
           wait $pid_fmt
 
   backend-test:
-    needs: changes
-    if: always() && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
+    needs: [create-runner, changes]
+    if: >-
+      always()
+      && needs.create-runner.result == 'success'
+      && (needs.changes.outputs.backend == 'true' || needs.changes.result == 'skipped')
+    runs-on: ${{ needs.create-runner.outputs.label }}
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Preserve target/ + node_modules/ between jobs on the same
+          # self-hosted VM. Default `clean: true` runs `git clean -ffdx`
+          # which wipes both. Combined with the shared `backend-shared-…`
+          # rust-cache key below, job N benefits from job N-1's compile
+          # output instead of redoing the same crates from scratch.
+          clean: false
 
       - name: Setup Rust
         uses: ./.github/actions/cargo-checks-common-setup
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          cache-key: backend-test-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
+          cache-key: backend-shared-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
@@ -273,32 +366,39 @@ jobs:
       - name: Run Cargo tests
         run: cargo nextest run --workspace --exclude vibe-kanban-tauri
 
-  tauri-checks:
-    needs: changes
-    if: always() && (needs.changes.outputs.tauri == 'true' || needs.changes.result == 'skipped')
-    runs-on: *runner_label
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
+  # NOTE: `tauri-checks` was removed in this fork. The job validated
+  # `crates/tauri-app/` (BloopAI's desktop app) and required ~6 GTK/webkit
+  # dev libs via apt-get on every CI run. This fork's release pipeline
+  # (`release-fork.yml`) does not build or publish the desktop app — only
+  # the npm CLI under `@ciekawy/vibe-kanban`. Gating PRs on the Tauri
+  # compile state added ~1–2 min of wasted CI per run with no payoff for
+  # this fork's release surface.
+  # Restore from git history if/when this fork starts shipping desktop.
+
+  # Tear down the Hetzner VM and deregister the runner. Runs on success,
+  # failure, AND cancellation. The runner-watchdog workflow is the safety net
+  # for the rare case this job itself is disrupted.
+  delete-runner:
+    needs:
+      - create-runner
+      - changes
+      - frontend-checks
+      - backend-schema-checks
+      - backend-clippy
+      - backend-test
+    # NOTE: `inputs.keep_runner` is only populated for `workflow_dispatch`
+    # events; for `pull_request` and `push` it evaluates to the empty
+    # string (`!= 'true'`), so cleanup runs as normal. The watchdog
+    # (.github/workflows/runner-watchdog.yml) reaps anything we leave
+    # behind after 2 h.
+    if: ${{ always() && needs.create-runner.result == 'success' && inputs.keep_runner != true }}
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Setup Rust
-        uses: ./.github/actions/cargo-checks-common-setup
+      - name: Destroy Hetzner runner
+        uses: Cyclenerd/hcloud-github-runner@54da4707b01dfca5dd38cd15cde4afcd950f2b4a
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-          cache-key: tauri-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev file pkg-config xdg-utils
-
-      - name: Run Tauri fmt, clippy, and compile checks
-        run: |
-          cargo fmt --all --manifest-path crates/tauri-app/Cargo.toml -- --check
-          cargo clippy --all-targets --manifest-path crates/tauri-app/Cargo.toml -- -D warnings
-          cargo check -p vibe-kanban-tauri
+          mode: delete
+          github_token: ${{ secrets.RUNNER_PAT }}
+          hcloud_token: ${{ secrets.HCLOUD_TOKEN }}
+          name: ${{ needs.create-runner.outputs.label }}
+          server_id: ${{ needs.create-runner.outputs.server_id }}

@@ -512,7 +512,8 @@
     "permissionPlan": "計畫",
     "agent": "代理",
     "default": "預設",
-    "model": "模型"
+    "model": "模型",
+    "contextWindow": "上下文視窗"
   },
   "syncError": {
     "networkErrors": "網路錯誤",

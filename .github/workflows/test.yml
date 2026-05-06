@@ -24,6 +24,13 @@ env:
   # Static descriptor used only to namespace caches; the actual runner label is
   # dynamic per run (see `create-runner` job output).
   RUNNER_LABEL: hetzner-ccx23-nbg1
+  # Cyclenerd's cloud-init starts the actions-runner under root with
+  # RUNNER_ALLOW_RUNASROOT=1 but without exporting HOME. Several actions
+  # (notably taiki-e/cache-cargo-install-action's pre.sh) use `set -u` and
+  # reference $HOME directly, which fails with "HOME: unbound variable".
+  # Hosted runners always have HOME set; on Cyclenerd-provisioned VMs we
+  # have to set it ourselves.
+  HOME: /root
 
 jobs:
   # Provision an ephemeral Hetzner Cloud VM and register it as a self-hosted

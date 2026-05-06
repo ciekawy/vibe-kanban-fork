@@ -70,7 +70,6 @@ jobs:
     outputs:
       frontend: ${{ steps.filter.outputs.frontend }}
       backend: ${{ steps.filter.outputs.backend }}
-      tauri: ${{ steps.filter.outputs.tauri }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@0bc4621a3135347011ad047f9ecf449bf72ce2bd # v3.0.0
@@ -114,30 +113,6 @@ jobs:
               - 'rustfmt.toml'
               - 'rust-toolchain.toml'
               - '.cargo/**'
-              - '.github/workflows/test.yml'
-              - '.github/actions/**'
-            tauri:
-              - 'crates/tauri-app/**'
-              - 'crates/api-types/**'
-              - 'crates/db/**'
-              - 'crates/deployment/**'
-              - 'crates/executors/**'
-              - 'crates/git/**'
-              - 'crates/local-deployment/**'
-              - 'crates/mcp/**'
-              - 'crates/review/**'
-              - 'crates/server/**'
-              - 'crates/services/**'
-              - 'crates/utils/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rustfmt.toml'
-              - 'rust-toolchain.toml'
-              - '.cargo/**'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - '.npmrc'
               - '.github/workflows/test.yml'
               - '.github/actions/**'
 
@@ -265,38 +240,14 @@ jobs:
       - name: Run Cargo tests
         run: cargo nextest run --workspace --exclude vibe-kanban-tauri
 
-  tauri-checks:
-    needs: [create-runner, changes]
-    if: >-
-      always()
-      && needs.create-runner.result == 'success'
-      && (needs.changes.outputs.tauri == 'true' || needs.changes.result == 'skipped')
-    runs-on: ${{ needs.create-runner.outputs.label }}
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Setup Rust
-        uses: ./.github/actions/cargo-checks-common-setup
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-          cache-key: tauri-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev file pkg-config xdg-utils
-
-      - name: Run Tauri fmt, clippy, and compile checks
-        run: |
-          cargo fmt --all --manifest-path crates/tauri-app/Cargo.toml -- --check
-          cargo clippy --all-targets --manifest-path crates/tauri-app/Cargo.toml -- -D warnings
-          cargo check -p vibe-kanban-tauri
+  # NOTE: `tauri-checks` was removed in this fork. The job validated
+  # `crates/tauri-app/` (BloopAI's desktop app) and required ~6 GTK/webkit
+  # dev libs via apt-get on every CI run. This fork's release pipeline
+  # (`release-fork.yml`) does not build or publish the desktop app — only
+  # the npm CLI under `@ciekawy/vibe-kanban`. Gating PRs on the Tauri
+  # compile state added ~1–2 min of wasted CI per run with no payoff for
+  # this fork's release surface.
+  # Restore from git history if/when this fork starts shipping desktop.
 
   # Tear down the Hetzner VM and deregister the runner. Runs on success,
   # failure, AND cancellation. The runner-watchdog workflow is the safety net
@@ -309,7 +260,6 @@ jobs:
       - backend-schema-checks
       - backend-clippy
       - backend-test
-      - tauri-checks
     if: ${{ always() && needs.create-runner.result == 'success' }}
     runs-on: ubuntu-latest
     steps:

@@ -70,7 +70,6 @@ jobs:
     outputs:
       frontend: ${{ steps.filter.outputs.frontend }}
       backend: ${{ steps.filter.outputs.backend }}
-      backend-remote: ${{ steps.filter.outputs['backend-remote'] }}
       tauri: ${{ steps.filter.outputs.tauri }}
     steps:
       - uses: actions/checkout@v6
@@ -115,21 +114,6 @@ jobs:
               - 'rustfmt.toml'
               - 'rust-toolchain.toml'
               - '.cargo/**'
-              - '.github/workflows/test.yml'
-              - '.github/actions/**'
-            backend-remote:
-              - 'crates/remote/**'
-              - 'crates/relay-tunnel/**'
-              - 'crates/api-types/**'
-              - 'crates/utils/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'shared/**'
-              - 'rustfmt.toml'
-              - 'rust-toolchain.toml'
-              - '.cargo/**'
-              - 'pnpm-lock.yaml'
-              - 'package.json'
               - '.github/workflows/test.yml'
               - '.github/actions/**'
             tauri:
@@ -222,54 +206,12 @@ jobs:
       - name: Sqlx checks
         run: npm run prepare-db:check
 
-  backend-remote-checks:
-    needs: [create-runner, changes]
-    if: >-
-      always()
-      && needs.create-runner.result == 'success'
-      && (needs.changes.outputs['backend-remote'] == 'true' || needs.changes.result == 'skipped')
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ${{ needs.create-runner.outputs.label }}
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Setup Rust
-        uses: ./.github/actions/cargo-checks-common-setup
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-          cache-key: backend-remote-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
-          setup-node: 'true'
-          setup-sqlx-cli: 'true'
-
-      - name: Setup SSH Agent for private dependencies
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.VK_PRIVATE_DEPLOY_KEY }}
-
-      - name: Check remote Cargo.lock is consistent
-        run: |
-          cargo metadata --locked --format-version 1 --manifest-path crates/remote/Cargo.toml > /dev/null
-          cargo metadata --locked --format-version 1 --manifest-path crates/relay-tunnel/Cargo.toml > /dev/null
-
-      - name: Check formatting
-        run: |
-          cargo fmt --all --manifest-path crates/remote/Cargo.toml -- --check
-          cargo fmt --all --manifest-path crates/relay-tunnel/Cargo.toml -- --check
-
-      - name: Run Clippy
-        run: |
-          cargo clippy --all-targets --manifest-path crates/remote/Cargo.toml -- -D warnings
-          cargo clippy --all-targets --manifest-path crates/relay-tunnel/Cargo.toml -- -D warnings
-
-      - name: Check generated types
-        run: npm run remote:generate-types:check
-
-      - name: Sqlx checks
-        run: npm run remote:prepare-db:check
+  # NOTE: `backend-remote-checks` was removed in this fork. The job validated
+  # `crates/remote/` and `crates/relay-tunnel/` (BloopAI's hosted-relay code,
+  # which is its own cargo workspace and pulls a private SSH-only billing
+  # crate from BloopAI/vibe-kanban-private). This fork does not deploy the
+  # remote backend, so we don't gate PRs on its compile/lint state.
+  # Restore from git history if/when the fork starts shipping remote.
 
   backend-clippy:
     needs: [create-runner, changes]
@@ -365,7 +307,6 @@ jobs:
       - changes
       - frontend-checks
       - backend-schema-checks
-      - backend-remote-checks
       - backend-clippy
       - backend-test
       - tauri-checks

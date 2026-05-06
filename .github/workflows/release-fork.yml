@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_npm:
+        description: 'When false, skip npm publish but still create the GitHub Release with the tarball attached.'
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: release-fork
@@ -139,6 +144,13 @@ jobs:
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
           echo "tarball_path=npx-cli/$TARBALL" >> "$GITHUB_OUTPUT"
 
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ciekawy-vibe-kanban-${{ steps.meta.outputs.version }}
+          path: ${{ steps.pack.outputs.tarball_path }}
+          retention-days: 90
+
       - name: Extract changelog section for tag
         id: changelog
         env:
@@ -177,7 +189,7 @@ jobs:
           echo "----------------------------------------"
 
       - name: Publish to npm
-        if: github.event_name == 'push' || inputs.dry_run != true
+        if: github.event_name == 'push' || (inputs.dry_run != true && inputs.publish_npm != false)
         working-directory: npx-cli
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -205,3 +217,14 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Skipped: npm publish, GitHub Release." >> "$GITHUB_STEP_SUMMARY"
           echo "Built tarball: ${{ steps.pack.outputs.tarball_path }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tarball uploaded as workflow artifact: ciekawy-vibe-kanban-${{ steps.meta.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release-without-publish summary
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run != true && inputs.publish_npm == false
+        run: |
+          echo "Release-without-publish complete for ${{ steps.meta.outputs.tag }}." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Skipped: npm publish." >> "$GITHUB_STEP_SUMMARY"
+          echo "Created: GitHub Release with tarball attached." >> "$GITHUB_STEP_SUMMARY"
+          echo "Built tarball: ${{ steps.pack.outputs.tarball_path }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tarball uploaded as workflow artifact: ciekawy-vibe-kanban-${{ steps.meta.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"

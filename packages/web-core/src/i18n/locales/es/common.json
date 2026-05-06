@@ -512,7 +512,8 @@
     "permissionPlan": "Plan",
     "agent": "Agente",
     "default": "Predeterminado",
-    "model": "Modelo"
+    "model": "Modelo",
+    "contextWindow": "Ventana de contexto"
   },
   "syncError": {
     "networkErrors": "Errores de red",

@@ -31,6 +31,13 @@ permissions:
 env:
   NODE_VERSION: '22'
   PNPM_VERSION: '10.13.1'
+  # Vite's release build of packages/local-web exceeds Node's default
+  # ~2GB heap on ubuntu-latest (esp. with the web-core split-chunking
+  # of dialog code). Test workflow already bumps this for frontend-
+  # checks; matching it here so `pnpm run build:npx` -> Vite doesn't
+  # OOM during release-fork. ubuntu-latest has 16 GB total — 8 GB is
+  # safe headroom.
+  NODE_OPTIONS: --max-old-space-size=8192
 
 jobs:
   release:

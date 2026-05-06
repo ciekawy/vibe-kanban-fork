@@ -108,6 +108,62 @@ deployment.
 | `RUNNER_PAT` expired | `create-runner` fails with HTTP 401 from GitHub when minting the registration token. | Calendar reminder should fire 7 days early. Rotate per "Setting / rotating secrets" above. |
 | Hetzner project budget exhausted | `hcloud server create` fails. Same recovery as Hetzner outage. Top up the project. |
 
+## SSH-debugging a runner mid-flight
+
+The `create-runner` job injects the Hetzner SSH key whose ID is stored
+in `vars.HCLOUD_SSH_KEY_ID` (a repo variable, not a secret — it is just
+an integer ID). The matching public key lives in the Hetzner project's
+"SSH keys" tab.
+
+A normal Test run still tears the VM down at the end. To keep it alive
+for inspection:
+
+```sh
+gh workflow run test.yml --repo ciekawy/vibe-kanban \
+    --ref <branch> -f keep_runner=true
+```
+
+Then in the run's `create-runner` job summary you'll see:
+
+```
+### Hetzner runner SSH info
+- name:       gh-runner-<repo_id>-<run_id>-<run_attempt>
+- server_id:  12345678
+- ssh:        ssh root@A.B.C.D
+> ⚠️ keep_runner=true — VM will persist after jobs finish.
+```
+
+A GitHub `::notice` annotation surfaces the same info on the run page.
+
+When done:
+
+```sh
+hcloud server delete <server_id>
+```
+
+The watchdog reaps anything older than 2 h regardless, so a forgotten
+runner costs at most one extra Hetzner-billed hour.
+
+### Adding maintainers' keys
+
+Upload the pubkey via Hetzner Cloud Console (Security → SSH Keys), or
+via API:
+
+```sh
+( set +x; OP_SERVICE_ACCOUNT_TOKEN="$(cat ~/.config/op/service_account_token)"
+  op item get 'hetzner vibe-kanban-ci' --vault 'Automation / CLI' \
+    --fields label=hcloud_token --reveal --format json | jq -r '.value' \
+  | (read -r TOK
+     curl -fsSL -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+       -X POST 'https://api.hetzner.cloud/v1/ssh_keys' \
+       -d "$(jq -n --arg name '<name>' --arg pub "$(cat ~/.ssh/id_ed25519.pub)" \
+              '{name: $name, public_key: $pub}')") \
+  | jq '.ssh_key | {id, name, fingerprint}' )
+```
+
+If you upload more than one, switch `vars.HCLOUD_SSH_KEY_ID` to a
+comma-separated list of IDs (Cyclenerd's `ssh_key:` accepts that).
+
 ## Bumping the server type
 
 1. Edit `.github/workflows/test.yml` → `create-runner` job → `with.server_type:`.

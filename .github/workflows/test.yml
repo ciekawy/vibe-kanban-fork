@@ -11,6 +11,14 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      keep_runner:
+        description: >-
+          Skip delete-runner so the Hetzner VM stays alive after jobs finish.
+          Useful for SSH-debugging the runner image. The watchdog will reap
+          orphans after 2h regardless. Manual cleanup: `hcloud server delete <id>`.
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -59,6 +67,12 @@ jobs:
           # run id, and run attempt makes collisions impossible and aids
           # postmortem triage. Conforms to hostname rules: [a-zA-Z0-9_-].
           name: gh-runner-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # SSH key injected at boot via Hetzner cloud-init metadata, so
+          # that maintainers can `ssh root@<ip>` to debug the running VM
+          # (especially useful with `workflow_dispatch.inputs.keep_runner=
+          # true`). The variable holds a Hetzner SSH-key id (an integer);
+          # IDs are not secrets — keys themselves live in Hetzner's project.
+          ssh_key: ${{ vars.HCLOUD_SSH_KEY_ID }}
           # Stock Hetzner ubuntu-24.04 cloud image only ships
           # curl/git/gzip/jq/tar (per Cyclenerd cloud-init.template.yml).
           # Cargo build-script linking and several native deps need a full
@@ -106,6 +120,31 @@ jobs:
               unzip \
               curl \
               ca-certificates
+
+      - name: Print SSH access info
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          SERVER_ID: ${{ steps.start.outputs.server_id }}
+        run: |
+          set -euo pipefail
+          ip=$(
+            curl -fsSL -H "Authorization: Bearer $HCLOUD_TOKEN" \
+              "https://api.hetzner.cloud/v1/servers/$SERVER_ID" \
+            | jq -r '.server.public_net.ipv4.ip'
+          )
+          {
+            echo '### Hetzner runner SSH info'
+            echo
+            echo "- name:       \`${{ steps.start.outputs.label }}\`"
+            echo "- server_id:  \`$SERVER_ID\`"
+            echo "- ssh:        \`ssh root@$ip\`"
+            echo
+            if [[ '${{ inputs.keep_runner }}' == 'true' ]]; then
+              echo '> ⚠️  `keep_runner=true` — VM will persist after jobs finish.'
+              echo '> Manual cleanup: `hcloud server delete '"$SERVER_ID"'` (watchdog reaps after 2h).'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=SSH access::ssh root@$ip  (server $SERVER_ID, name ${{ steps.start.outputs.label }})"
 
   changes:
     needs: create-runner
@@ -307,7 +346,12 @@ jobs:
       - backend-schema-checks
       - backend-clippy
       - backend-test
-    if: ${{ always() && needs.create-runner.result == 'success' }}
+    # NOTE: `inputs.keep_runner` is only populated for `workflow_dispatch`
+    # events; for `pull_request` and `push` it evaluates to the empty
+    # string (`!= 'true'`), so cleanup runs as normal. The watchdog
+    # (.github/workflows/runner-watchdog.yml) reaps anything we leave
+    # behind after 2 h.
+    if: ${{ always() && needs.create-runner.result == 'success' && inputs.keep_runner != true }}
     runs-on: ubuntu-latest
     steps:
       - name: Destroy Hetzner runner

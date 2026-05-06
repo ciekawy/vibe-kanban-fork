@@ -14,6 +14,32 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.47] - 2026-05-06
+
+### Fixed
+
+- **Codex executor**: bumped pinned npx version `@openai/codex@0.114.0` →
+  `@openai/codex@0.128.0`. The previous pin predates `gpt-5.5` backend
+  support — VibeKanban-spawned codex was downloading 0.114.0 even when
+  the user's globally-installed CLI was newer, hitting:
+      The 'gpt-5.5' model requires a newer version of Codex.
+  Catalog already lists `gpt-5.5` (and 5.4 / 5.3-codex / 5.2-codex / etc.);
+  the pin now matches.
+- **Claude executor**: bumped pinned npx version
+  `@anthropic-ai/claude-code@2.1.62` → `2.1.131` (69 patch releases of
+  catch-up, broader newer-model support inside the underlying CLI).
+  `@musistudio/claude-code-router` held at `1.0.66` for now — 2.0.0 is
+  a major bump deferred to follow-up audit.
+
+### Out of scope (deferred to VIB-87)
+
+- `@google/gemini-cli@0.29.3` → 0.41.2 refresh
+- `opencode-ai@1.2.27` → 1.14.39 refresh
+- `@musistudio/claude-code-router@1.0.66` → 2.0.0 audit
+- Automated CI check that fails the build when fork's pinned npx
+  versions drift more than N releases behind upstream's published
+  `latest`. Same drift class as VIB-86 migration audit.
+
 ## [0.1.46] - 2026-05-06
 
 ### Fixed

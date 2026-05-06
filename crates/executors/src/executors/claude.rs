@@ -60,9 +60,17 @@ const SUPPRESSED_STDERR_PATTERNS: &[&str] = &["[WARN] Fast mode requires the nat
 
 fn base_command(claude_code_router: bool) -> &'static str {
     if claude_code_router {
+        // Holding at 1.0.66 for v0.1.47 — claude-code-router 2.0.0 is a
+        // major bump with potentially breaking changes; deferred to a
+        // separate audit (VIB-87 follow-up).
         "npx -y @musistudio/claude-code-router@1.0.66 code"
     } else {
-        "npx -y @anthropic-ai/claude-code@2.1.62"
+        // Bumped 2.1.62 → 2.1.131 for v0.1.47: catches up 69 patch releases
+        // including newer Claude model support. The fork's catalog (opus/
+        // opus-4-7/sonnet/haiku) is unchanged, but the underlying CLI
+        // accepts a wider model set on 2.1.131. Track VIB-87 for automated
+        // drift detection.
+        "npx -y @anthropic-ai/claude-code@2.1.131"
     }
 }
 

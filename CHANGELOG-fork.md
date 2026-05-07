@@ -18,24 +18,29 @@ diverges enough to bump the SemVer line independently).
 
 ### Fixed
 
-- **Codex executor protocol crate version drift**: bumped both
-  `codex-protocol` and `codex-app-server-protocol` Rust deps from
-  `tag = "rust-v0.114.0"` → `"rust-v0.128.0"` in `crates/executors/
-  Cargo.toml`. The npx CLI pin was already at 0.128.0 (v0.1.47), but
-  the corresponding Rust deserialiser was still on 0.114.0, so the
-  fork's parser silently dropped event payloads sent by the newer
-  CLI (`AgentMessageDelta`, `AgentMessage`, etc.). Symptom was the
-  exact one user reported: codex SQLite log showed model streaming
-  tokens, VK GUI showed nothing.
-- **Bundled with the v0.1.48 changes** (the cancelled v0.1.48 release
-  that never reached npm — its single fix has been folded into this
-  release):
-  - Claude executor catalog `id` `opus-4-7` → `claude-opus-4-7`;
-    Claude Code CLI 2.x rejects the bare-version form. Display name
-    "Opus 4.7" unchanged.
-  - `apply_overrides` runtime normalisation: legacy `model_id =
-    "opus-4-7"` (still in users' `profiles.json::recently_used_models`
-    from earlier fork builds) is rewritten to `claude-opus-4-7`.
+- **Claude executor model ID** (originally targeted at the cancelled
+  v0.1.48). Catalog `id` `opus-4-7` → `claude-opus-4-7`; Claude Code
+  CLI 2.x rejects the bare-version form with `"There's an issue with
+  the selected model (opus-4-7)…"`. Display name "Opus 4.7" unchanged.
+- **Backwards-compat normalisation**: `apply_overrides` rewrites the
+  legacy `model_id = "opus-4-7"` value (still present in users'
+  `profiles.json::recently_used_models` from earlier fork builds) to
+  `claude-opus-4-7` at runtime — no manual profile cleanup needed.
+
+### Deferred (was attempted in this release, reverted)
+
+- **`codex-protocol` Rust crate bump 0.114 → 0.128** was attempted to
+  match the v0.1.47 npx CLI bump but the new protocol crate has six
+  source-incompatible changes (`AgentMessageEvent.memory_citation`
+  required field, `ListMcpServerStatusParams.detail` required field,
+  new `mcp_app_resource_uri` field in a destructure pattern, three
+  removed `EventMsg` variants: `ListCustomPromptsResponse`,
+  `ListRemoteSkillsResponse`, `RemoteSkillDownloaded`). Bump deferred
+  to a focused issue (VIB-90) where the executor code can be patched
+  in one go. Until then: codex CLI 0.128.0 still streams `AgentMessage`
+  / `AgentMessageDelta` events that the 0.114 deserialiser can read
+  in serde lenient mode (unknown fields ignored), so the basic GUI
+  streaming path remains functional.
 
 ### Operational note
 

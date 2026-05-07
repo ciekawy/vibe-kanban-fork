@@ -55,6 +55,18 @@ npx vibe-kanban
 
 Pre-release builds publish to npm dist-tags matching their suffix, such as `rc`, `beta`, `alpha`, or `next`. To install the current release-candidate lane globally, run `npm install -g @ciekawy/vibe-kanban@rc`.
 
+### Local pre-push checks
+
+After `pnpm install`, the `prepare` script auto-installs a `pre-push` hook via `simple-git-hooks`. Before each `git push`, it runs (in order, with `&&` short-circuit):
+
+- `pnpm run local-web:lint && pnpm run ui:lint` — ESLint on the two TS packages most prone to drift.
+- `bash ./scripts/check-i18n.sh` — i18n key consistency across locales.
+- `node scripts/check-unused-i18n-keys.mjs` — flags unused translation keys.
+
+Backend Rust clippy is intentionally NOT in this chain — `cargo clippy --workspace` on a cold cache takes minutes, which would push contributors toward `--no-verify` and erode the gate. CI still runs full clippy + cargo check on every PR.
+
+Use `git push --no-verify` for legitimate WIP pushes when you explicitly need to bypass the local gate.
+
 ## Documentation
 
 Head to the [website](https://vibekanban.com/docs) for the latest documentation and user guides.

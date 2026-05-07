@@ -14,24 +14,46 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
-## [0.1.50-rc.2] - 2026-05-07
+## [0.1.50-rc.3] - 2026-05-07
 
-Hot-fix re-cut of `v0.1.50-rc.1`. The rc.1 release-fork run failed
+Second hot-fix re-cut. Both rc.1 and rc.2 release-fork runs failed
 at the npm self-upgrade step (`Cannot find module 'promise-retry'` —
-[npm/cli#6814](https://github.com/npm/cli/issues/6814) race when
-upgrading bundled npm 10.x → 11.x in-place). rc.1 was never published
-to the npm registry; the GitHub tag and failed Action run remain as
-historical record.
+[npm/cli#6814](https://github.com/npm/cli/issues/6814)). rc.2's
+`--force` flag did not help; the race triggers before that codepath.
+
+Validated locally before retag via the new
+`.github/workflows/test-npm-upgrade.yml` smoke workflow
+(workflow_dispatch only, ~30s on ubuntu-latest, no Hetzner cost).
 
 ### Fixed
 
-- `release-fork.yml`: pin `npm install -g npm@11.14.0 --force` instead
-  of `npm@latest`. `--force` bypasses the arborist module-graph race;
-  pinning to an explicit version makes the upgrade reproducible across
-  runs. Bump quarterly via VIB-87 drift detection.
+- `release-fork.yml` npm-upgrade step: replace
+  `npm install -g [--force] npm@<version>` with **direct tarball
+  extraction** (download `npm-<version>.tgz`, delete bundled npm,
+  move extracted package into `$NODE_PREFIX/lib/node_modules/npm`).
+  Bypasses arborist's mid-unload module graph race entirely — no npm
+  self-management, no race surface.
 
-All other content of this release matches what rc.1 would have shipped
-(see "[0.1.50-rc.1]" placeholder below — kept for tag-history clarity).
+### Added (diagnostic)
+
+- `.github/workflows/test-npm-upgrade.yml`: workflow_dispatch-only
+  smoke test for the npm-upgrade strategy. Use before any future
+  change to release-fork.yml's npm handling — validates in ~30s on
+  ubuntu-latest instead of burning a full ~13 min release-fork run
+  to discover the same failure mode.
+
+rc.1 and rc.2 tags + failed Action runs remain as historical record;
+neither was ever published to the npm registry. All other functional
+content of this release matches what rc.1 would have shipped — see
+"[0.1.50-rc.1]" placeholder below for the actual feature delta vs
+v0.1.49.
+
+## [0.1.50-rc.2] - 2026-05-07
+
+*Tag pushed but never published. Build failed at the npm-upgrade step;
+the `--force` flag attempted in this rc did not bypass the race. See
+[0.1.50-rc.3] for the actual prerelease shipped under the `rc`
+dist-tag.*
 
 ## [0.1.50-rc.1] - 2026-05-07
 

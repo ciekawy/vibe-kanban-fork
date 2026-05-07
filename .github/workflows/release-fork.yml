@@ -130,16 +130,38 @@ jobs:
         # Publisher requires npm >= 11.5.1, and provenance attestation
         # support evolves over time.
         #
-        # We pin to a specific known-good 11.x rather than `npm@latest`
-        # because the npm 10 → 11 self-upgrade has a race condition
-        # (npm/cli#6814 — "Cannot find module 'promise-retry'" inside
-        # arborist) that surfaces non-deterministically when the
-        # runner's bundled npm crosses the major boundary. `--force`
-        # tells npm to overwrite the in-place install rather than
-        # consulting its (mid-unload) module graph.
-        # Bump this pin during the quarterly drift sweep (VIB-87
-        # follow-up).
-        run: npm install -g --force npm@11.14.0
+        # The standard `npm install -g npm@<version>` flow hits a race
+        # in the bundled npm 10.x on Node 22 GH Actions runners
+        # (npm/cli#6814 — "Cannot find module 'promise-retry'" while
+        # arborist unloads its own module graph mid-rebuild). `--force`
+        # does NOT help — the race triggers before the flag's path.
+        #
+        # Workaround: download the npm tarball directly and replace
+        # the bundled `npm` directory atomically. No npm self-management,
+        # no race. Validated by `.github/workflows/test-npm-upgrade.yml`
+        # before any change here — run that smoke test on
+        # `workflow_dispatch` if changing the strategy or version.
+        #
+        # Bump pin during the quarterly drift sweep (VIB-87 follow-up).
+        run: |
+          set -euo pipefail
+          NPM_VERSION=11.14.0
+          NODE_PREFIX="$(npm config get prefix)"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+
+          curl -fsSL "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" \
+            | tar -xz -C "$TMPDIR"
+          sudo rm -rf "$NODE_PREFIX/lib/node_modules/npm"
+          sudo mv "$TMPDIR/package" "$NODE_PREFIX/lib/node_modules/npm"
+          hash -r
+
+          GOT="$(npm --version)"
+          if [[ "$GOT" != "$NPM_VERSION" ]]; then
+            echo "::error::npm upgrade verification failed: got '$GOT', wanted '$NPM_VERSION'"
+            exit 1
+          fi
+          echo "Upgraded npm to $GOT"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

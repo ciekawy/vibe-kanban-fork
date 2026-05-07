@@ -14,6 +14,12 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.50-rc.1] - 2026-05-07
+
+First **prerelease** of the 0.1.50 line. Cut to validate the npm Trusted
+Publisher (OIDC) path end-to-end before promoting to `latest`. Published
+under the `rc` dist-tag; install with `npx @ciekawy/vibe-kanban@rc`.
+
 ### Added
 
 - **Executor npx-pin drift detection** (VIB-87 Part B): new
@@ -31,7 +37,10 @@ diverges enough to bump the SemVer line independently).
   secret in favour of GitHub Actions short-lived id-token exchange.
   Also adds `--provenance` to attach signed SLSA build provenance to
   each published tarball. Requires npm ≥ 11.5.1, installed explicitly
-  on the runner since Node 22 ships npm 10.x.
+  on the runner since Node 22 ships npm 10.x. **This release is the
+  first one published via the OIDC path** — its provenance attestation
+  on npmjs.com is the validation gate for tightening Publishing Access
+  + revoking the legacy `NPM_TOKEN`.
 
 ### Fixed
 
@@ -48,11 +57,13 @@ diverges enough to bump the SemVer line independently).
   `ListRemoteSkillsResponse` was renamed to `ListSkillsResponse`
   upstream and is already covered. The catch-all arm now ends with
   `_ => {}` to make future codex bumps less brittle (new variants
-  we don't normalise no longer break compilation).
+  we don't normalise no longer break compilation). Codex CLI 0.128.0
+  was already shipped in v0.1.47; this release closes the runtime
+  protocol gap.
 
 ### DX
 
-- DX: pre-push git hook (VIB-84) runs frontend lint (`local-web:lint` +
+- pre-push git hook (VIB-84) runs frontend lint (`local-web:lint` +
   `ui:lint`), i18n consistency, and unused-i18n-keys checks before
   allowing `git push`. Backend Rust clippy is intentionally NOT in the
   pre-push chain — it's too slow on cold cache (CI still gates it).

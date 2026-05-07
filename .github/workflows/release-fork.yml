@@ -127,10 +127,10 @@ jobs:
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
-        env:
-          RUST_CACHE_DEBUG: true
         with:
-          workspaces: '.'
+          workspaces: |
+            . -> target
+            crates/remote
           cache-provider: 'github'
           cache-on-failure: true
           shared-key: release-fork-${{ runner.os }}-${{ runner.arch }}

@@ -1,0 +1,80 @@
+name: Diagnostic — npm upgrade smoke test
+
+# Standalone smoke test for the `npm install -g npm@X` step in
+# release-fork.yml. We use tarball-extract (rather than `npm install`)
+# to bypass npm/cli#6814 ("Cannot find module 'promise-retry'") that
+# triggers when bundled npm 10.x on Node 22 runners self-upgrades to
+# 11.x in-place.
+#
+# Run via:
+#   gh workflow run test-npm-upgrade.yml --repo ciekawy/vibe-kanban
+#
+# Cost: ~30s on ubuntu-latest GitHub-hosted runner. Use this BEFORE
+# committing changes to release-fork.yml's npm-upgrade strategy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      npm_version:
+        description: 'Target npm version to install (e.g. 11.14.0)'
+        required: false
+        type: string
+        default: '11.14.0'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke-test tarball-extract npm upgrade
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Show bundled npm + node info
+        run: |
+          set -euo pipefail
+          echo "node:  $(node --version)"
+          echo "npm:   $(npm --version)"
+          echo "prefix: $(npm config get prefix)"
+
+      - name: Tarball-extract npm@${{ inputs.npm_version }}
+        run: |
+          set -euo pipefail
+          NPM_VERSION="${{ inputs.npm_version }}"
+          NODE_PREFIX="$(npm config get prefix)"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+
+          echo "Downloading npm-${NPM_VERSION}.tgz..."
+          curl -fsSL "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz" \
+            | tar -xz -C "$TMPDIR"
+
+          echo "Replacing $NODE_PREFIX/lib/node_modules/npm..."
+          sudo rm -rf "$NODE_PREFIX/lib/node_modules/npm"
+          sudo mv "$TMPDIR/package" "$NODE_PREFIX/lib/node_modules/npm"
+
+          # Re-resolve the npm shim
+          hash -r
+
+      - name: Verify upgraded npm version
+        run: |
+          set -euo pipefail
+          GOT="$(npm --version)"
+          WANT="${{ inputs.npm_version }}"
+          echo "Verified npm version: $GOT (wanted $WANT)"
+          if [[ "$GOT" != "$WANT" ]]; then
+            echo "::error::npm upgrade verification failed: got '$GOT', wanted '$WANT'"
+            exit 1
+          fi
+
+      - name: Smoke-test publish flags exist
+        # Sanity-check that --provenance is recognised (does not actually publish)
+        run: |
+          set -euo pipefail
+          npm publish --help 2>&1 | grep -q -- '--provenance' \
+            && echo "OK: --provenance flag recognised by npm@$(npm --version)" \
+            || { echo "::error::--provenance flag missing"; exit 1; }

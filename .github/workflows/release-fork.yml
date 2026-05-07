@@ -276,10 +276,31 @@ jobs:
           set -euo pipefail
           TARBALL="${{ steps.pack.outputs.tarball }}"
           VERSION="${{ steps.meta.outputs.version }}"
-          # Auth via npm Trusted Publisher (OIDC) — npm CLI 11.5+ exchanges the
-          # GitHub Actions id-token automatically when the package has a Trusted
-          # Publisher configured. No NODE_AUTH_TOKEN / classic NPM_TOKEN needed.
-          # `--provenance` attaches a signed SLSA provenance attestation.
+
+          # Auth via npm Trusted Publisher (OIDC) — npm CLI 11.5+ exchanges
+          # the GitHub Actions id-token automatically when the package has
+          # a Trusted Publisher configured. No NODE_AUTH_TOKEN / classic
+          # NPM_TOKEN needed. `--provenance` attaches a signed SLSA
+          # provenance attestation.
+          #
+          # PROBLEM: `actions/setup-node@v4` with `registry-url:` writes
+          # a placeholder line `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`
+          # into $NPM_CONFIG_USERCONFIG. With OIDC auth (no NODE_AUTH_TOKEN
+          # env var set), the placeholder is left as a literal sentinel
+          # (`XXXXX-XXXXX-XXXXX-XXXXX`). npm CLI then prefers that bogus
+          # auth over the OIDC token-exchange path → publish returns
+          # 404 (npm's "not found OR no permission" mask).
+          #
+          # Fix: strip the auth line from the userconfig before publish.
+          # The OIDC env vars (ACTIONS_ID_TOKEN_REQUEST_URL etc., injected
+          # by GitHub Actions when `id-token: write` is granted) are still
+          # available, so npm CLI's OIDC branch takes over.
+          if [[ -n "${NPM_CONFIG_USERCONFIG:-}" && -f "$NPM_CONFIG_USERCONFIG" ]]; then
+            echo "Stripping setup-node auth placeholder from $NPM_CONFIG_USERCONFIG..."
+            sed -i '/_authToken=/d' "$NPM_CONFIG_USERCONFIG"
+            cat "$NPM_CONFIG_USERCONFIG"
+          fi
+
           if [[ "$VERSION" =~ -(rc|beta|alpha|next)\.[0-9]+$ ]]; then
             DIST_TAG="${BASH_REMATCH[1]}"
             echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: $DIST_TAG)..."

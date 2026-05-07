@@ -14,7 +14,36 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.50-rc.5] - 2026-05-07
+
+Fourth hot-fix re-cut. rc.4 reached the publish step — provenance
+attestation was successfully signed and published to the sigstore
+transparency log (logIndex 1464077703) — but the actual tarball PUT
+returned `404 Not Found`.
+
+Root cause: `actions/setup-node@v4` with `registry-url:` writes a
+placeholder line `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`
+to the user `.npmrc`. With OIDC auth (no `NODE_AUTH_TOKEN` env var
+set since we removed it for VIB-91), the placeholder is left as a
+literal sentinel `XXXXX-XXXXX-XXXXX-XXXXX`. npm CLI prefers that
+bogus auth over the OIDC token-exchange path, so the registry returns
+404 (npm's "not found OR no permission" mask).
+
+### Fixed
+
+- `release-fork.yml` publish step: strip the `_authToken=` line from
+  `$NPM_CONFIG_USERCONFIG` before invoking `npm publish`. With no
+  classic auth in `.npmrc`, npm CLI 11.5+ falls through to the OIDC
+  token-exchange path using the GitHub Actions
+  `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN`
+  env vars.
+
 ## [0.1.50-rc.4] - 2026-05-07
+
+*Provenance attestation signed and published to sigstore transparency
+log; package PUT failed with 404 due to setup-node's auth placeholder
+overriding the OIDC path. See [0.1.50-rc.5] for the actual prerelease
+shipped under the `rc` dist-tag.*
 
 Third hot-fix re-cut. rc.3's npm-upgrade fix (tarball-extract) worked,
 but the run still failed downstream at the redundant `Lint` step:

@@ -14,7 +14,28 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.50-rc.6] - 2026-05-07
+
+Fifth hot-fix re-cut. rc.5 stripped the `_authToken=` from `.npmrc`
+but failed with `ENEEDAUTH` — npm CLI never tried OIDC at all. Reason:
+`actions/setup-node` ALSO sets `NODE_AUTH_TOKEN=XXXXX-XXXXX-XXXXX-XXXXX`
+as an env var. Even with `.npmrc` cleaned, npm CLI sees this env var
+and treats it as a classic-auth signal, skipping the OIDC branch.
+
+### Fixed
+
+- `release-fork.yml` publish step: also `unset NODE_AUTH_TOKEN` after
+  stripping `.npmrc`, so npm CLI 11.5+ has no classic-auth signal at
+  all and falls through to OIDC token-exchange. Added explicit sanity
+  checks that `ACTIONS_ID_TOKEN_REQUEST_URL` /
+  `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are present (these are injected by
+  GitHub Actions when `id-token: write` is granted).
+
 ## [0.1.50-rc.5] - 2026-05-07
+
+*Stripped `_authToken=` from `.npmrc` but `NODE_AUTH_TOKEN` env var
+remained, masking OIDC. Result: ENEEDAUTH (npm never attempted OIDC).
+See [0.1.50-rc.6] for the actual prerelease shipped.*
 
 Fourth hot-fix re-cut. rc.4 reached the publish step — provenance
 attestation was successfully signed and published to the sigstore

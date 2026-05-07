@@ -291,15 +291,30 @@ jobs:
           # auth over the OIDC token-exchange path → publish returns
           # 404 (npm's "not found OR no permission" mask).
           #
-          # Fix: strip the auth line from the userconfig before publish.
-          # The OIDC env vars (ACTIONS_ID_TOKEN_REQUEST_URL etc., injected
-          # by GitHub Actions when `id-token: write` is granted) are still
+          # Fix: strip ALL classic-auth signals so npm CLI falls through
+          # to the OIDC branch:
+          #   1. Strip `_authToken=` and `always-auth=` lines from the
+          #      userconfig .npmrc (rc.5 fix).
+          #   2. Unset the NODE_AUTH_TOKEN env var that setup-node sets to
+          #      the literal sentinel `XXXXX-XXXXX-XXXXX-XXXXX`. Even with
+          #      .npmrc cleaned, npm CLI sees this env var and treats it
+          #      as a classic-auth signal, skipping OIDC. (rc.6 fix.)
+          # The OIDC env vars (ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN, injected
+          # by GitHub Actions when `id-token: write` is granted) remain
           # available, so npm CLI's OIDC branch takes over.
           if [[ -n "${NPM_CONFIG_USERCONFIG:-}" && -f "$NPM_CONFIG_USERCONFIG" ]]; then
-            echo "Stripping setup-node auth placeholder from $NPM_CONFIG_USERCONFIG..."
-            sed -i '/_authToken=/d' "$NPM_CONFIG_USERCONFIG"
-            cat "$NPM_CONFIG_USERCONFIG"
+            echo "Stripping classic-auth lines from $NPM_CONFIG_USERCONFIG..."
+            sed -i -E '/(^|\s)(_authToken|always-auth)=/d' "$NPM_CONFIG_USERCONFIG"
+            echo "--- .npmrc after strip ---"
+            cat "$NPM_CONFIG_USERCONFIG" || echo "(empty)"
+            echo "---"
           fi
+          unset NODE_AUTH_TOKEN
+
+          # Sanity-check OIDC env presence (don't print actual values).
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?missing — id-token: write granted?}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?missing — id-token: write granted?}"
+          echo "OIDC env: REQUEST_URL set, REQUEST_TOKEN set."
 
           if [[ "$VERSION" =~ -(rc|beta|alpha|next)\.[0-9]+$ ]]; then
             DIST_TAG="${BASH_REMATCH[1]}"

@@ -14,34 +14,34 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
-## [0.1.48] - 2026-05-06
+## [0.1.49] - 2026-05-07
 
 ### Fixed
 
-- **Claude executor model ID**: catalog used the bare-version `opus-4-7`
-  identifier, which the Claude Code CLI 2.x rejects with:
-      There's an issue with the selected model (opus-4-7). It may not
-      exist or you may not have access to it.
-  Canonical form is `claude-opus-4-7` (the `claude-` prefix is required
-  for specific-version IDs; bare `opus`/`sonnet`/`haiku` shortcuts remain
-  valid). Catalog now ships `claude-opus-4-7` as the ID; display name
-  unchanged ("Opus 4.7").
-- **Backwards-compat normalisation**: `apply_overrides` now rewrites the
-  legacy `model_id = "opus-4-7"` value (still present in users'
-  `profiles.json` `recently_used_models` from earlier fork builds) to
-  `claude-opus-4-7` at runtime. Users do not have to manually edit their
-  profile to pick up the fix.
+- **Codex executor protocol crate version drift**: bumped both
+  `codex-protocol` and `codex-app-server-protocol` Rust deps from
+  `tag = "rust-v0.114.0"` → `"rust-v0.128.0"` in `crates/executors/
+  Cargo.toml`. The npx CLI pin was already at 0.128.0 (v0.1.47), but
+  the corresponding Rust deserialiser was still on 0.114.0, so the
+  fork's parser silently dropped event payloads sent by the newer
+  CLI (`AgentMessageDelta`, `AgentMessage`, etc.). Symptom was the
+  exact one user reported: codex SQLite log showed model streaming
+  tokens, VK GUI showed nothing.
+- **Bundled with the v0.1.48 changes** (the cancelled v0.1.48 release
+  that never reached npm — its single fix has been folded into this
+  release):
+  - Claude executor catalog `id` `opus-4-7` → `claude-opus-4-7`;
+    Claude Code CLI 2.x rejects the bare-version form. Display name
+    "Opus 4.7" unchanged.
+  - `apply_overrides` runtime normalisation: legacy `model_id =
+    "opus-4-7"` (still in users' `profiles.json::recently_used_models`
+    from earlier fork builds) is rewritten to `claude-opus-4-7`.
 
-### Notes
+### Operational note
 
-- The codex-side symptoms reported alongside this regression (`gpt-5.5
-  requires newer Codex`) were resolved in v0.1.47 by bumping the pinned
-  `@openai/codex` version. With v0.1.47+v0.1.48 both Codex's `gpt-5.5`
-  and Claude's Opus 4.7 should reach the underlying CLI without
-  rejection.
-- A separate VK-internal `ExecutionProcess not found` warning surfaced
-  during diagnosis is non-blocking (post-completion lifecycle log) —
-  tracked under VIB-88 for a focused fix.
+v0.1.48 was tagged and started building but cancelled before npm
+publish. No version `0.1.48` will appear on the npm registry —
+v0.1.49 supersedes it directly.
 
 ## [0.1.47] - 2026-05-06
 

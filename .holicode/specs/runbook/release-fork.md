@@ -29,6 +29,50 @@ If any check fails, the workflow exits with a non-zero status before any publish
 
 The workflow does **not** touch R2, does not promote any update manifest, and does not dispatch any external repo (those upstream steps are removed in the fork-specific workflow).
 
+## Modes
+
+The workflow supports three operational modes. The tarball is uploaded as a workflow artifact (`ciekawy-vibe-kanban-<version>`, retained 90 days) in **all** modes — including dry runs — so it can always be downloaded from the GitHub Actions run page.
+
+### 1. Tag push (default behaviour)
+
+Pushing a tag matching `v*.*.*` builds, packs, publishes to npm, and creates a GitHub Release with the `.tgz` attached. This is the standard release path used for every public release.
+
+```sh
+git push origin vX.Y.Z
+```
+
+### 2. `workflow_dispatch` with `dry_run: true`
+
+Builds and packs the `.tgz` only. **No** npm publish, **no** GitHub Release. The tarball is still uploaded as a workflow artifact so it can be downloaded for inspection. Use this to validate that a tag will produce a clean build before committing to a publish.
+
+```sh
+gh workflow run release-fork.yml \
+  -f version=vX.Y.Z \
+  -f dry_run=true
+```
+
+### 3. `workflow_dispatch` with `dry_run: false, publish_npm: false`
+
+Builds, packs, uploads the artifact, and creates the GitHub Release with the `.tgz` attached. **Skips npm publish.** Useful for pre-publish validation, or for letting users install directly from the GitHub Release URL (e.g. `npm install https://github.com/ciekawy/vibe-kanban/releases/download/vX.Y.Z/ciekawy-vibe-kanban-X.Y.Z.tgz`) without committing to a permanent npm version.
+
+```sh
+gh workflow run release-fork.yml \
+  -f version=vX.Y.Z \
+  -f dry_run=false \
+  -f publish_npm=false
+```
+
+If a later decision is made to publish the same tag to npm, re-trigger via `workflow_dispatch` with `publish_npm=true`:
+
+```sh
+gh workflow run release-fork.yml \
+  -f version=vX.Y.Z \
+  -f dry_run=false \
+  -f publish_npm=true
+```
+
+Re-pushing an already-existing remote tag (`git push origin vX.Y.Z`) is a no-op and will **not** emit a new `push` event; it cannot be used to retrigger the publish path. Force-updating the remote tag to fire a new `push` event is unsafe for releases (it rewrites release history and breaks anyone already pinned to the SHA) — always use `workflow_dispatch` instead.
+
 ## Manual release procedure
 
 When the maintainer cuts a release locally:

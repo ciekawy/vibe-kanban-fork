@@ -828,7 +828,6 @@ export function PreviewBrowserContainer({
     [setScreenSize]
   );
 
-
   // ─── Navigation Reset on URL Change ────────────────────────────────────────
   // Resets navigation state when the iframe URL changes (e.g., new dev server
   // detected, user switched override). Prevents stale navigation data from the

@@ -60,9 +60,17 @@ const SUPPRESSED_STDERR_PATTERNS: &[&str] = &["[WARN] Fast mode requires the nat
 
 fn base_command(claude_code_router: bool) -> &'static str {
     if claude_code_router {
+        // Holding at 1.0.66 for v0.1.47 — claude-code-router 2.0.0 is a
+        // major bump with potentially breaking changes; deferred to a
+        // separate audit (VIB-87 follow-up).
         "npx -y @musistudio/claude-code-router@1.0.66 code"
     } else {
-        "npx -y @anthropic-ai/claude-code@2.1.62"
+        // Bumped 2.1.62 → 2.1.131 for v0.1.47: catches up 69 patch releases
+        // including newer Claude model support. The fork's catalog (opus/
+        // opus-4-7/sonnet/haiku) is unchanged, but the underlying CLI
+        // accepts a wider model set on 2.1.131. Track VIB-87 for automated
+        // drift detection.
+        "npx -y @anthropic-ai/claude-code@2.1.131"
     }
 }
 
@@ -304,7 +312,15 @@ fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscovered
             providers: vec![],
             models: vec![
                 ModelInfo {
-                    id: "opus-4-7".to_string(),
+                    // Full model ID required by Claude Code CLI 2.x. The
+                    // bare "opus-4-7" (without `claude-` prefix) is rejected
+                    // with `"There's an issue with the selected model
+                    // (opus-4-7). It may not exist or you may not have
+                    // access to it."`. Shortcuts `opus`/`sonnet`/`haiku`
+                    // below remain valid because the CLI explicitly accepts
+                    // them; specific-version IDs require the `claude-`
+                    // namespace.
+                    id: "claude-opus-4-7".to_string(),
                     name: "Opus 4.7".to_string(),
                     provider_id: None,
                     context_variants: standard_context_variants(),
@@ -352,11 +368,21 @@ fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscovered
 impl StandardCodingAgentExecutor for ClaudeCode {
     fn apply_overrides(&mut self, executor_config: &ExecutorConfig) {
         if let Some(model_id) = &executor_config.model_id {
+            // Migrate the legacy bare-version model_id (`opus-4-7`) that
+            // earlier fork builds wrote into profiles.json. The Claude
+            // Code CLI rejects it with "...may not exist or you may not
+            // have access to it." The canonical form is `claude-<id>`.
+            // Shortcuts `opus`/`sonnet`/`haiku` and properly-prefixed
+            // ids pass through unchanged.
+            let normalized_model_id = match model_id.as_str() {
+                "opus-4-7" => "claude-opus-4-7".to_string(),
+                other => other.to_string(),
+            };
             // Reconstruct "model[variant]" form for the Claude CLI when a
             // non-default context variant is selected.
             let resolved = match &executor_config.context_variant_id {
-                Some(cv) if cv != "default" => format!("{model_id}[{cv}]"),
-                _ => model_id.clone(),
+                Some(cv) if cv != "default" => format!("{normalized_model_id}[{cv}]"),
+                _ => normalized_model_id,
             };
             self.model = Some(resolved);
         }

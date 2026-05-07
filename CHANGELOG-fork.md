@@ -14,6 +14,96 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.49] - 2026-05-07
+
+### Fixed
+
+- **Claude executor model ID** (originally targeted at the cancelled
+  v0.1.48). Catalog `id` `opus-4-7` → `claude-opus-4-7`; Claude Code
+  CLI 2.x rejects the bare-version form with `"There's an issue with
+  the selected model (opus-4-7)…"`. Display name "Opus 4.7" unchanged.
+- **Backwards-compat normalisation**: `apply_overrides` rewrites the
+  legacy `model_id = "opus-4-7"` value (still present in users'
+  `profiles.json::recently_used_models` from earlier fork builds) to
+  `claude-opus-4-7` at runtime — no manual profile cleanup needed.
+
+### Deferred (was attempted in this release, reverted)
+
+- **`codex-protocol` Rust crate bump 0.114 → 0.128** was attempted to
+  match the v0.1.47 npx CLI bump but the new protocol crate has six
+  source-incompatible changes (`AgentMessageEvent.memory_citation`
+  required field, `ListMcpServerStatusParams.detail` required field,
+  new `mcp_app_resource_uri` field in a destructure pattern, three
+  removed `EventMsg` variants: `ListCustomPromptsResponse`,
+  `ListRemoteSkillsResponse`, `RemoteSkillDownloaded`). Bump deferred
+  to a focused issue (VIB-90) where the executor code can be patched
+  in one go. Until then: codex CLI 0.128.0 still streams `AgentMessage`
+  / `AgentMessageDelta` events that the 0.114 deserialiser can read
+  in serde lenient mode (unknown fields ignored), so the basic GUI
+  streaming path remains functional.
+
+### Operational note
+
+v0.1.48 was tagged and started building but cancelled before npm
+publish. No version `0.1.48` will appear on the npm registry —
+v0.1.49 supersedes it directly.
+
+## [0.1.47] - 2026-05-06
+
+### Fixed
+
+- **Codex executor**: bumped pinned npx version `@openai/codex@0.114.0` →
+  `@openai/codex@0.128.0`. The previous pin predates `gpt-5.5` backend
+  support — VibeKanban-spawned codex was downloading 0.114.0 even when
+  the user's globally-installed CLI was newer, hitting:
+      The 'gpt-5.5' model requires a newer version of Codex.
+  Catalog already lists `gpt-5.5` (and 5.4 / 5.3-codex / 5.2-codex / etc.);
+  the pin now matches.
+- **Claude executor**: bumped pinned npx version
+  `@anthropic-ai/claude-code@2.1.62` → `2.1.131` (69 patch releases of
+  catch-up, broader newer-model support inside the underlying CLI).
+  `@musistudio/claude-code-router` held at `1.0.66` for now — 2.0.0 is
+  a major bump deferred to follow-up audit.
+
+### Out of scope (deferred to VIB-87)
+
+- `@google/gemini-cli@0.29.3` → 0.41.2 refresh
+- `opencode-ai@1.2.27` → 1.14.39 refresh
+- `@musistudio/claude-code-router@1.0.66` → 2.0.0 audit
+- Automated CI check that fails the build when fork's pinned npx
+  versions drift more than N releases behind upstream's published
+  `latest`. Same drift class as VIB-86 migration audit.
+
+## [0.1.46] - 2026-05-06
+
+### Fixed
+
+- **Synced missing upstream migration** `20260311000000_add_tracked_prs.sql`
+  into `crates/db/migrations/`. The migration creates the `pull_requests`
+  table and migrates PR rows out of `merges`. It was present on
+  `BloopAI/vibe-kanban@main` but never made it into the fork during a
+  prior upstream merge — likely a merge-resolution drop. Symptom on
+  fork v0.1.45: any user who had already applied this migration via an
+  upstream binary saw `Deployment(Sqlx(Migrate(VersionMissing(20260311000000))))`
+  on startup. With the migration restored, fork is in sync with the
+  upstream migration line at the dates surrounding the file.
+
+### CI / release pipeline
+
+This is the first fork release whose tarball ships from the
+`@ciekawy/vibe-kanban` Hetzner-validated CI baseline (VIB-80 Test
+workflow merged into main; `release-fork.yml` continues to run on
+`ubuntu-latest` until VIB-85 lands). The v0.1.45 tag line is skipped
+on the npm registry — `0.1.46` is the first version to actually publish.
+
+### Operational note
+
+If you have a pre-existing local DB at
+`~/.local/share/vibe-kanban/db.v2.sqlite` that includes the
+`20260311000000` row in `_sqlx_migrations` (typical for users who
+ran upstream BloopAI before installing the fork), v0.1.46 boots
+without any DB reset. v0.1.45 would have failed.
+
 ## [0.1.45] - 2026-05-05
 
 ### Added

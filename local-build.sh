@@ -54,8 +54,19 @@ echo "🔨 Building web app..."
 (cd packages/local-web && npm run build)
 
 echo "🔨 Building Rust binaries..."
-cargo build --release --manifest-path Cargo.toml
-cargo build --release --bin vibe-kanban-mcp --manifest-path Cargo.toml
+# Explicit --bin list: only the three binaries this script copies into
+# the npx-cli distribution. Without explicit bins, cargo builds every
+# workspace member including `vibe-kanban-tauri`, which pulls in
+# `glib-sys`/`gtk-sys`/`webkit2gtk-sys` and fails on stock
+# ubuntu-latest CI runners (and any other host without GTK dev libs).
+# This fork doesn't ship the desktop app, so building it is wasted work
+# anyway. For a desktop build pass `--desktop`/`--all` (cargo tauri
+# build is invoked separately further down).
+cargo build --release \
+  --bin server \
+  --bin vibe-kanban-mcp \
+  --bin review \
+  --manifest-path Cargo.toml
 
 echo "📦 Creating distribution package..."
 

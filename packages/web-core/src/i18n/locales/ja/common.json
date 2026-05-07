@@ -512,7 +512,8 @@
     "permissionPlan": "計画",
     "agent": "エージェント",
     "default": "デフォルト",
-    "model": "モデル"
+    "model": "モデル",
+    "contextWindow": "コンテキストウィンドウ"
   },
   "syncError": {
     "networkErrors": "ネットワークエラー",

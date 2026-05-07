@@ -520,7 +520,8 @@ export function ModelSelectorContainer({
               <DropdownMenuItem
                 key={variant.id}
                 icon={
-                  variant.id === (selectedContextVariant?.id ?? contextVariants[0]?.id)
+                  variant.id ===
+                  (selectedContextVariant?.id ?? contextVariants[0]?.id)
                     ? CheckIcon
                     : undefined
                 }

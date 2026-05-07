@@ -450,7 +450,12 @@ impl StandardCodingAgentExecutor for Codex {
 
 impl Codex {
     pub fn base_command() -> &'static str {
-        "npx -y @openai/codex@0.114.0"
+        // Bumped 0.114.0 → 0.128.0 for v0.1.47: 0.114.0 predates `gpt-5.5`
+        // backend support and OpenAI's API rejects `gpt-5.5` requests with
+        // "The 'gpt-5.5' model requires a newer version of Codex.". Catalog
+        // already lists gpt-5.5 / gpt-5.4 / gpt-5.3-codex; the pin needs to
+        // catch up. Track follow-up VIB-87 for an automated drift detector.
+        "npx -y @openai/codex@0.128.0"
     }
 
     fn build_command_builder(&self) -> Result<CommandBuilder, CommandBuildError> {

@@ -126,9 +126,12 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Upgrade npm for Trusted Publisher (OIDC)
-        # Node 22 ships npm 10.x; OIDC-based publish to npm Trusted Publisher
-        # requires npm >= 11.5.1. Install a known-good version explicitly.
-        run: npm install -g npm@11.5.2
+        # Node 22 ships npm 10.x; OIDC-based publish to npm Trusted
+        # Publisher requires npm >= 11.5.1, and provenance attestation
+        # support evolves over time, so we track latest. This matches
+        # `.github/workflows/publish.yml` (the upstream BloopAI publish
+        # path) which also uses `npm@latest`.
+        run: npm install -g npm@latest
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

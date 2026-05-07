@@ -83,19 +83,17 @@ shred -u /tmp/runner-pat.txt
 
 [hcloud-pricing]: https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/
 
-- **Server type:** `ccx23` — 4 vCPU dedicated AMD / 16 GB RAM / 80 GB NVMe / **€0.0505/h**.
+- **Server type:** `ccx33` — 8 vCPU dedicated AMD / 32 GB RAM / 240 GB NVMe / **€0.1001/h** (Germany/Finland excl. VAT, per Hetzner 2026-04-01 price-adjustment notice).
 - **Location:** `nbg1` (Germany).
 - **Image:** `ubuntu-24.04` (stock; no pre-baked snapshot yet — separate follow-up).
-- Hetzner **rounds up to the full hour** on each VM. One PR that runs Test once = ~€0.0505 regardless of whether it took 8 min or 55 min.
+- Hetzner **rounds up to the full hour** on each VM. Per-run cost: ~€0.1001 regardless of whether it took 8 min or 55 min.
 - Re-runs and pushes each spin a fresh VM ⇒ a fresh hour billed.
-- Typical month at current PR cadence (~100 runs/mo): **~€5** excl. VAT.
+- Typical month (~100 runs): **~€10** excl. VAT.
+- Bumped from `ccx23` (VIB-83) after measuring cargo-bound jobs at ~5 min on 4 vCPU; `ccx33`'s 8 vCPU dedicated reduces wall-clock 30-40% with 2× hourly rate.
 
-If after a few real runs `ccx23` is consistently CPU-bound or RAM-tight, bump
-to **`ccx33`** (8 vCPU dedicated AMD / 32 GB / 240 GB NVMe — €0.1001/h on
-Germany/Finland) by editing `server_type:` in `test.yml` `create-runner` job.
-The shared-vCPU `cpx41` tier was previously suggested but is **USA-only** in
-Hetzner's catalogue, so it is not a viable alternative for the `nbg1`
-deployment.
+If after a few real runs `ccx33` is still consistently CPU-bound or RAM-tight,
+bump to **`ccx43`** (16 vCPU dedicated AMD / 64 GB RAM) by editing
+`server_type:` in `test.yml` `create-runner` job and then re-measuring CI wall-clock.
 
 ## Failure modes & recovery
 
@@ -167,6 +165,7 @@ comma-separated list of IDs (Cyclenerd's `ssh_key:` accepts that).
 ## Bumping the server type
 
 1. Edit `.github/workflows/test.yml` → `create-runner` job → `with.server_type:`.
+   Current flow: `ccx33` now; if another bump is needed, the next step up is `ccx43` (16 vCPU / 64 GB).
 2. Open PR; the Test workflow on that PR is the validation.
 3. Verify wall-clock time and any OOMs in `frontend-checks` / `backend-test`.
 4. Update the **Cost expectation** section above with the new hourly rate.

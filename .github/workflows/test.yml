@@ -31,7 +31,7 @@ env:
   RUST_TOOLCHAIN: nightly-2025-12-04
   # Static descriptor used only to namespace caches; the actual runner label is
   # dynamic per run (see `create-runner` job output).
-  RUNNER_LABEL: hetzner-ccx23-nbg1
+  RUNNER_LABEL: hetzner-ccx33-nbg1
   # Cyclenerd's cloud-init starts the actions-runner under root with
   # RUNNER_ALLOW_RUNASROOT=1 but without exporting HOME. Several actions
   # (notably taiki-e/cache-cargo-install-action's pre.sh) use `set -u` and
@@ -58,7 +58,7 @@ jobs:
           mode: create
           github_token: ${{ secrets.RUNNER_PAT }}
           hcloud_token: ${{ secrets.HCLOUD_TOKEN }}
-          server_type: ccx23
+          server_type: ccx33
           location: nbg1
           image: ubuntu-24.04
           # Explicit unique name. Cyclenerd's default falls back to

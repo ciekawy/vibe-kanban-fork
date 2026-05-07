@@ -51,6 +51,10 @@ Make sure you have authenticated with your favourite coding agent. A full list o
 npx vibe-kanban
 ```
 
+### Pre-release / RC versions
+
+Pre-release builds publish to npm dist-tags matching their suffix, such as `rc`, `beta`, `alpha`, or `next`. To install the current release-candidate lane globally, run `npm install -g @ciekawy/vibe-kanban@rc`.
+
 ## Documentation
 
 Head to the [website](https://vibekanban.com/docs) for the latest documentation and user guides.

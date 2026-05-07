@@ -236,6 +236,7 @@ impl AppServerClient {
             params: ListMcpServerStatusParams {
                 cursor,
                 limit: None,
+                detail: None,
             },
         };
         self.send_request(request, "mcpServerStatus/list").await

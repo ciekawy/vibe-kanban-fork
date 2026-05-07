@@ -964,6 +964,7 @@ pub fn normalize_logs(
                 EventMsg::McpToolCallBegin(McpToolCallBeginEvent {
                     call_id,
                     invocation,
+                    ..
                 }) => {
                     state.assistant = None;
                     state.thinking = None;
@@ -1463,7 +1464,6 @@ pub fn normalize_logs(
                 | EventMsg::AgentMessageContentDelta(..)
                 | EventMsg::ReasoningContentDelta(..)
                 | EventMsg::ReasoningRawContentDelta(..)
-                | EventMsg::ListCustomPromptsResponse(..)
                 | EventMsg::ListSkillsResponse(..)
                 | EventMsg::SkillsUpdateAvailable
                 | EventMsg::TurnAborted(..)
@@ -1484,8 +1484,6 @@ pub fn normalize_logs(
                 | EventMsg::ThreadNameUpdated(..)
                 | EventMsg::DynamicToolCallRequest(..)
                 | EventMsg::DynamicToolCallResponse(..)
-                | EventMsg::ListRemoteSkillsResponse(..)
-                | EventMsg::RemoteSkillDownloaded(..)
                 | EventMsg::RealtimeConversationStarted(..)
                 | EventMsg::RealtimeConversationRealtime(..)
                 | EventMsg::RealtimeConversationClosed(..)
@@ -1494,6 +1492,11 @@ pub fn normalize_logs(
                 | EventMsg::RequestPermissions(..)
                 | EventMsg::HookCompleted(..)
                 | EventMsg::HookStarted(..) => {}
+                // Events we don't normalize. Wildcard (rather than an
+                // exhaustive list) keeps codex-protocol bumps from being
+                // a source-incompat change every release; new variants we
+                // care about should be added as named arms above.
+                _ => {}
             }
         }
     });

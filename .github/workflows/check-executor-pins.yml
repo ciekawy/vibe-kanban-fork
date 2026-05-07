@@ -1,0 +1,98 @@
+name: Check Executor npx-pin Drift
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/executors/src/executors/**'
+      - '.github/workflows/check-executor-pins.yml'
+
+jobs:
+  check-pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check executor npx-pin drift
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          RS_DIR="crates/executors/src/executors"
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+
+          # Derive package list from grep — new pins get picked up automatically.
+          # Pattern matches scoped (@foo/bar@X.Y.Z) and unscoped (foo@X.Y.Z) semver pins.
+          # Intentionally excludes @latest and other non-semver tags.
+          mapfile -t PINS < <(
+            grep -RPoh '@?[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)?@[0-9]+\.[0-9]+\.[0-9]+' \
+              "${RS_DIR}"/*.rs 2>/dev/null \
+            | sort -u \
+            || true
+          )
+
+          if [[ ${#PINS[@]} -eq 0 ]]; then
+            echo "No semver-pinned packages found in ${RS_DIR}/*.rs" | tee -a "$SUMMARY"
+            exit 0
+          fi
+
+          {
+            echo "## Executor npx-pin drift report"
+            echo ""
+            echo "| Package | Pinned | Latest | Drift |"
+            echo "| ------- | ------ | ------ | ----- |"
+          } >> "$SUMMARY"
+
+          for pin in "${PINS[@]}"; do
+            # Extract pkg name and pinned version from patterns like:
+            #   @openai/codex@0.128.0  →  pkg=@openai/codex  ver=0.128.0
+            #   opencode-ai@1.2.27     →  pkg=opencode-ai    ver=1.2.27
+            pkg="${pin%@*}"
+            pinned_ver="${pin##*@}"
+
+            # Fetch latest published semver; silently skip private/missing packages.
+            latest_ver=$(npm view "$pkg" version 2>/dev/null || true)
+
+            if [[ -z "$latest_ver" ]]; then
+              echo "::error::Cannot fetch latest for '${pkg}' (private, renamed, or unlisted). Skipping."
+              echo "| \`${pkg}\` | ${pinned_ver} | N/A | unknown |" >> "$SUMMARY"
+              continue
+            fi
+
+            if ! [[ "$latest_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Unexpected version format '${latest_ver}' for '${pkg}'. Skipping."
+              echo "| \`${pkg}\` | ${pinned_ver} | ${latest_ver} | unknown |" >> "$SUMMARY"
+              continue
+            fi
+
+            IFS='.' read -r p_maj p_min p_pat <<< "$pinned_ver"
+            IFS='.' read -r l_maj l_min l_pat <<< "$latest_ver"
+
+            if   [[ $l_maj -gt $p_maj ]]; then
+              drift="major"; diff_n=$(( l_maj - p_maj ))
+            elif [[ $l_maj -eq $p_maj && $l_min -gt $p_min ]]; then
+              drift="minor"; diff_n=$(( l_min - p_min ))
+            elif [[ $l_maj -eq $p_maj && $l_min -eq $p_min && $l_pat -gt $p_pat ]]; then
+              drift="patch"; diff_n=$(( l_pat - p_pat ))
+            else
+              drift="same";  diff_n=0
+            fi
+
+            [[ $diff_n -gt 0 ]] && drift_label="${diff_n} ${drift}" || drift_label="${drift}"
+
+            echo "| \`${pkg}\` | ${pinned_ver} | ${latest_ver} | ${drift_label} |" >> "$SUMMARY"
+
+            if [[ "$drift" == "minor" || "$drift" == "major" ]]; then
+              echo "::warning::${pkg} pinned at ${pinned_ver}, latest is ${latest_ver} (${drift_label} drift)"
+            fi
+          done
+
+          # v1: advisory only — never fail the build.
+          exit 0

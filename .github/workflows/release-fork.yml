@@ -179,9 +179,16 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            . -> target
-            crates/remote
+          # release-fork only builds the npm-shipped binaries (server,
+          # vibe-kanban-mcp, review) which all live in the root cargo
+          # workspace. crates/remote is a separate workspace with a
+          # private upstream dependency (BloopAI/vibe-kanban-private)
+          # that needs SSH auth this runner doesn't have, so we keep
+          # it out of the cache list to avoid noisy auth-failure
+          # messages in the post-step (resolution would attempt to
+          # fetch the private dep during cache cleanup). Test workflow
+          # is the place that exercises crates/remote.
+          workspaces: . -> target
           cache-provider: 'github'
           cache-on-failure: true
           shared-key: release-fork-${{ runner.os }}-${{ runner.arch }}
@@ -193,8 +200,13 @@ jobs:
       - name: Type check
         run: pnpm run check
 
-      - name: Lint
-        run: pnpm run lint
+      # Lint (clippy + ESLint + i18n) is intentionally NOT re-run here.
+      # The Test workflow already gates `pnpm run lint` on every PR
+      # and on push to main; by the time a tag is cut, main has already
+      # passed lint. Re-running here would (a) duplicate ~1-2 min of
+      # work and (b) require installing the `clippy` rustup component
+      # in this toolchain (`pnpm run backend:lint` calls clippy with
+      # `-D warnings`). Defense-in-depth not worth the complexity.
 
       - name: Build npx-cli bundle
         run: pnpm run build:npx

@@ -14,7 +14,34 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.50-rc.4] - 2026-05-07
+
+Third hot-fix re-cut. rc.3's npm-upgrade fix (tarball-extract) worked,
+but the run still failed downstream at the redundant `Lint` step:
+`pnpm run backend:lint` invokes clippy, which the
+`dtolnay/rust-toolchain@stable` step does not install by default.
+
+### Fixed
+
+- `release-fork.yml`: **drop the `Lint` step entirely**. Test workflow
+  already gates `pnpm run lint` (clippy + ESLint + i18n) on every PR
+  and on push to main, so by the time a tag is cut, main has passed
+  lint. Re-running here was duplicate work + required adding the
+  `clippy` rustup component to this toolchain. Defense-in-depth not
+  worth the complexity.
+- `release-fork.yml`: drop `crates/remote` from `Swatinem/rust-cache`
+  workspaces list. release-fork only builds the npm-shipped binaries
+  from the root cargo workspace; crates/remote is a separate workspace
+  with a private upstream dependency (`BloopAI/vibe-kanban-private`)
+  that requires SSH auth this runner doesn't have, causing a noisy
+  (but non-blocking) auth-failure in the post-cache step.
+
 ## [0.1.50-rc.3] - 2026-05-07
+
+*Tag pushed and released-fork run reached the build phase, but
+failed at the now-removed `Lint` step before publishing. See
+[0.1.50-rc.4] for the actual prerelease shipped under the `rc`
+dist-tag.*
 
 Second hot-fix re-cut. Both rc.1 and rc.2 release-fork runs failed
 at the npm self-upgrade step (`Cannot find module 'promise-retry'` —

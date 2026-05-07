@@ -29,11 +29,15 @@ jobs:
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
           # Derive package list from grep — new pins get picked up automatically.
-          # Pattern matches scoped (@foo/bar@X.Y.Z) and unscoped (foo@X.Y.Z) semver pins.
-          # Intentionally excludes @latest and other non-semver tags.
+          # First filter to lines containing `npx -y` (the convention used by
+          # every executor's CommandBuilder), so we only inspect actual command
+          # strings — not comments, doc strings, or test fixtures that happen
+          # to mention a package@version. Then extract the scoped
+          # (@foo/bar@X.Y.Z) and unscoped (foo@X.Y.Z) semver pin tokens.
+          # Excludes @latest and other non-semver tags.
           mapfile -t PINS < <(
-            grep -RPoh '@?[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)?@[0-9]+\.[0-9]+\.[0-9]+' \
-              "${RS_DIR}"/*.rs 2>/dev/null \
+            grep -RhE 'npx[[:space:]]+-y[[:space:]]' "${RS_DIR}"/*.rs 2>/dev/null \
+            | grep -Po '@?[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)?@[0-9]+\.[0-9]+\.[0-9]+' \
             | sort -u \
             || true
           )
@@ -57,17 +61,20 @@ jobs:
             pkg="${pin%@*}"
             pinned_ver="${pin##*@}"
 
-            # Fetch latest published semver; silently skip private/missing packages.
-            latest_ver=$(npm view "$pkg" version 2>/dev/null || true)
+            # Fetch latest published semver; bounded by 20s so a hung npm
+            # registry response can't stall the daily cron job. Empty result
+            # (network failure, timeout, or private/missing package) is treated
+            # the same: degrade to an "unknown" row + advisory warning.
+            latest_ver=$(timeout 20s npm view "$pkg" version 2>/dev/null || true)
 
             if [[ -z "$latest_ver" ]]; then
-              echo "::error::Cannot fetch latest for '${pkg}' (private, renamed, or unlisted). Skipping."
+              echo "::warning::Cannot fetch latest for '${pkg}' (private, renamed, unlisted, or registry timeout). Skipping drift check."
               echo "| \`${pkg}\` | ${pinned_ver} | N/A | unknown |" >> "$SUMMARY"
               continue
             fi
 
             if ! [[ "$latest_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Unexpected version format '${latest_ver}' for '${pkg}'. Skipping."
+              echo "::warning::Unexpected version format '${latest_ver}' for '${pkg}'. Skipping drift check."
               echo "| \`${pkg}\` | ${pinned_ver} | ${latest_ver} | unknown |" >> "$SUMMARY"
               continue
             fi

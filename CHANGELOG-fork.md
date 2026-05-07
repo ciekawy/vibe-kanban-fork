@@ -23,6 +23,18 @@ diverges enough to bump the SemVer line independently).
   on PRs touching executor source or the workflow itself. Emits `::warning::`
   annotations for `>= minor` drift; always exits 0 (advisory-only in v1).
   Pin list is derived dynamically — no hardcoding.
+
+### Changed
+
+- CI: `release-fork.yml` switched to npm Trusted Publisher (OIDC) for
+  authentication (VIB-91). Removes the long-lived classic `NPM_TOKEN`
+  secret in favour of GitHub Actions short-lived id-token exchange.
+  Also adds `--provenance` to attach signed SLSA build provenance to
+  each published tarball. Requires npm ≥ 11.5.1, installed explicitly
+  on the runner since Node 22 ships npm 10.x.
+
+### DX
+
 - DX: pre-push git hook (VIB-84) runs frontend lint (`local-web:lint` +
   `ui:lint`), i18n consistency, and unused-i18n-keys checks before
   allowing `git push`. Backend Rust clippy is intentionally NOT in the

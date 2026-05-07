@@ -31,6 +31,7 @@ permissions:
 env:
   NODE_VERSION: '22'
   PNPM_VERSION: '10.13.1'
+  RUST_TOOLCHAIN: 'nightly-2025-12-04'
   # Vite's release build of packages/local-web exceeds Node's default
   # ~2GB heap on ubuntu-latest (esp. with the web-core split-chunking
   # of dialog code). Test workflow already bumps this for frontend-
@@ -43,6 +44,9 @@ jobs:
   release:
     name: Build, validate, publish to npm, and create GitHub Release
     runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      RUSTC_WRAPPER: 'sccache'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -124,6 +128,25 @@ jobs:
         uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Setup sccache
+        uses: BloopAI/sccache-action@main
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            crates/remote
+          cache-provider: 'github'
+          cache-on-failure: true
+          shared-key: release-fork-${{ runner.os }}-${{ runner.arch }}
+          cache-all-crates: true
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -224,6 +247,10 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Skipped: npm publish, GitHub Release." >> "$GITHUB_STEP_SUMMARY"
           echo "Built tarball: ${{ steps.pack.outputs.tarball_path }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
           echo "Tarball uploaded as workflow artifact: ciekawy-vibe-kanban-${{ steps.meta.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Release-without-publish summary

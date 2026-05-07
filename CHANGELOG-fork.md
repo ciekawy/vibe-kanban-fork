@@ -14,6 +14,15 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+### Added
+
+- **Executor npx-pin drift detection** (VIB-87 Part B): new
+  `.github/workflows/check-executor-pins.yml` greps executor `.rs` files for
+  semver-pinned `npx` packages, calls `npm view` for each, and writes a drift
+  table to the job summary. Runs daily at 06:00 UTC, on `workflow_dispatch`, and
+  on PRs touching executor source or the workflow itself. Emits `::warning::`
+  annotations for `>= minor` drift; always exits 0 (advisory-only in v1).
+  Pin list is derived dynamically — no hardcoding.
 - DX: pre-push git hook (VIB-84) runs frontend lint (`local-web:lint` +
   `ui:lint`), i18n consistency, and unused-i18n-keys checks before
   allowing `git push`. Backend Rust clippy is intentionally NOT in the

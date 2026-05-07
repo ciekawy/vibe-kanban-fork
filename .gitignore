@@ -99,3 +99,4 @@ Caddyfile.dev
 # Claude Code per-developer / runtime state
 .claude/settings.local.json
 .claude/worktrees/
+.claude/scheduled_tasks.lock

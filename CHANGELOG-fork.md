@@ -14,6 +14,12 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+- DX: pre-push git hook (VIB-84) runs frontend lint (`local-web:lint` +
+  `ui:lint`), i18n consistency, and unused-i18n-keys checks before
+  allowing `git push`. Backend Rust clippy is intentionally NOT in the
+  pre-push chain — it's too slow on cold cache (CI still gates it).
+  Bypass with `git push --no-verify` for legitimate WIP pushes.
+
 ## [0.1.49] - 2026-05-07
 
 ### Fixed

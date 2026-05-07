@@ -4,9 +4,9 @@ This runbook describes how releases are produced for the fork. The fork ships **
 
 ## Trigger
 
-Releases are triggered by pushing a tag matching `v*.*.*` (e.g. `v0.1.36`) on `ciekawy/vibe-kanban`. The workflow `.github/workflows/release-fork.yml` listens for `push` on `tags: ['v*.*.*']`. The trigger is a glob — GitHub Actions cannot enforce annotated-only or main-only at trigger time, so the workflow MUST validate both before publishing:
+Releases are triggered by pushing a tag matching `v*.*.*` (e.g. `v0.1.36`, `v0.1.50-rc.1`) on `ciekawy/vibe-kanban`. The workflow `.github/workflows/release-fork.yml` listens for `push` on `tags: ['v*.*.*']`. The trigger is a glob — GitHub Actions cannot enforce annotated-only or main-only at trigger time, so the workflow MUST validate both before publishing:
 
-1. The tag name matches the strict regex `^v[0-9]+\.[0-9]+\.[0-9]+$` (rejects pre-release suffixes like `v1.2.3-rc1` and build metadata).
+1. The tag name matches the strict regex `^v[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha|next)\.[0-9]+)?$`.
 2. The tagged commit is contained in `origin/main` (`git merge-base --is-ancestor "$GITHUB_SHA" origin/main`).
 3. The version in the tag matches the `version` field in both `package.json` (root) and `npx-cli/package.json`.
 
@@ -20,7 +20,7 @@ If any check fails, the workflow exits with a non-zero status before any publish
 4. `pnpm run check` and `pnpm run lint` (gate the release on existing checks).
 5. `pnpm run build:npx` — produces `npx-cli/bin/cli.js` and `npx-cli/dist/**` via the existing `local-build.sh` + `build:npx-cli` chain.
 6. `cd npx-cli && npm pack --ignore-scripts` — produces `ciekawy-vibe-kanban-<version>.tgz` (npm scoped tarball naming).
-7. Publish to npm: `npm publish "$TARBALL" --access public` using `NODE_AUTH_TOKEN` from `secrets.NPM_TOKEN`. (See "Secrets required" below for why provenance is deferred.)
+7. Publish to npm using `NODE_AUTH_TOKEN` from `secrets.NPM_TOKEN`. Stable versions publish to npm `latest`; pre-release suffixes publish to the matching dist-tag (`rc`, `beta`, `alpha`, `next`). (See "Secrets required" below for why provenance is deferred.)
 8. Create a GitHub Release for the tag using `softprops/action-gh-release@v2`:
    - title: `vibe-kanban-fork v<version>`
    - body: extracted excerpt from `CHANGELOG-fork.md` for the matching version (script `scripts/release/extract-changelog.sh` or inline awk).
@@ -89,6 +89,15 @@ When the maintainer cuts a release locally:
 5. Verify on https://www.npmjs.com/package/@ciekawy/vibe-kanban and on the GitHub Releases page.
 
 If the script is unavailable, the same can be done by hand: edit both `package.json` files, edit `CHANGELOG-fork.md`, commit, tag, push.
+
+## Pre-release lane
+
+Pre-releases use semver prerelease tags such as `v0.1.50-rc.1`.
+
+- Tag format: `vX.Y.Z-<suffix>.N`, where `<suffix>` is one of `rc`, `beta`, `alpha`, or `next`.
+- npm dist-tag mapping: `rc`/`beta`/`alpha`/`next` publish with `npm publish --tag <suffix>`; versions without a prerelease suffix publish to `latest`.
+- Install the current release-candidate lane with `npm install -g @ciekawy/vibe-kanban@rc` (swap `rc` for `beta`, `alpha`, or `next` as needed).
+- In `CHANGELOG-fork.md`, use a heading like `## [0.1.50-rc.1] - YYYY-MM-DD`.
 
 ## Secrets required
 

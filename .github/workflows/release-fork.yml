@@ -69,8 +69,8 @@ jobs:
             fi
           fi
 
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag '$TAG' does not match ^v[0-9]+\\.[0-9]+\\.[0-9]+$ (pre-release suffixes and build metadata are not allowed by this workflow)."
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha|next)\.[0-9]+)?$ ]]; then
+            echo "::error::Tag '$TAG' does not match ^v[0-9]+\\.[0-9]+\\.[0-9]+(-(rc|beta|alpha|next)\\.[0-9]+)?$."
             exit 1
           fi
           VERSION="${TAG#v}"
@@ -226,8 +226,15 @@ jobs:
         run: |
           set -euo pipefail
           TARBALL="${{ steps.pack.outputs.tarball }}"
-          echo "Publishing $TARBALL to npm under @ciekawy/vibe-kanban..."
-          npm publish "$TARBALL" --access public
+          VERSION="${{ steps.meta.outputs.version }}"
+          if [[ "$VERSION" =~ -(rc|beta|alpha|next)\.[0-9]+$ ]]; then
+            DIST_TAG="${BASH_REMATCH[1]}"
+            echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: $DIST_TAG)..."
+            npm publish "$TARBALL" --access public --tag "$DIST_TAG"
+          else
+            echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: latest)..."
+            npm publish "$TARBALL" --access public
+          fi
 
       - name: Create GitHub Release
         if: github.event_name == 'push' || inputs.dry_run != true

@@ -27,6 +27,7 @@ concurrency:
 
 permissions:
   contents: write
+  id-token: write  # required for npm Trusted Publisher (OIDC)
 
 env:
   NODE_VERSION: '22'
@@ -123,6 +124,14 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm for Trusted Publisher (OIDC)
+        # Node 22 ships npm 10.x; OIDC-based publish to npm Trusted
+        # Publisher requires npm >= 11.5.1, and provenance attestation
+        # support evolves over time, so we track latest. This matches
+        # `.github/workflows/publish.yml` (the upstream BloopAI publish
+        # path) which also uses `npm@latest`.
+        run: npm install -g npm@latest
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -221,19 +230,21 @@ jobs:
       - name: Publish to npm
         if: github.event_name == 'push' || (inputs.dry_run != true && inputs.publish_npm != false)
         working-directory: npx-cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           TARBALL="${{ steps.pack.outputs.tarball }}"
           VERSION="${{ steps.meta.outputs.version }}"
+          # Auth via npm Trusted Publisher (OIDC) — npm CLI 11.5+ exchanges the
+          # GitHub Actions id-token automatically when the package has a Trusted
+          # Publisher configured. No NODE_AUTH_TOKEN / classic NPM_TOKEN needed.
+          # `--provenance` attaches a signed SLSA provenance attestation.
           if [[ "$VERSION" =~ -(rc|beta|alpha|next)\.[0-9]+$ ]]; then
             DIST_TAG="${BASH_REMATCH[1]}"
             echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: $DIST_TAG)..."
-            npm publish "$TARBALL" --access public --tag "$DIST_TAG"
+            npm publish "$TARBALL" --access public --provenance --tag "$DIST_TAG"
           else
             echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: latest)..."
-            npm publish "$TARBALL" --access public
+            npm publish "$TARBALL" --access public --provenance
           fi
 
       - name: Create GitHub Release

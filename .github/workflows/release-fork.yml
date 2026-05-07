@@ -128,10 +128,18 @@ jobs:
       - name: Upgrade npm for Trusted Publisher (OIDC)
         # Node 22 ships npm 10.x; OIDC-based publish to npm Trusted
         # Publisher requires npm >= 11.5.1, and provenance attestation
-        # support evolves over time, so we track latest. This matches
-        # `.github/workflows/publish.yml` (the upstream BloopAI publish
-        # path) which also uses `npm@latest`.
-        run: npm install -g npm@latest
+        # support evolves over time.
+        #
+        # We pin to a specific known-good 11.x rather than `npm@latest`
+        # because the npm 10 → 11 self-upgrade has a race condition
+        # (npm/cli#6814 — "Cannot find module 'promise-retry'" inside
+        # arborist) that surfaces non-deterministically when the
+        # runner's bundled npm crosses the major boundary. `--force`
+        # tells npm to overwrite the in-place install rather than
+        # consulting its (mid-unload) module graph.
+        # Bump this pin during the quarterly drift sweep (VIB-87
+        # follow-up).
+        run: npm install -g --force npm@11.14.0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

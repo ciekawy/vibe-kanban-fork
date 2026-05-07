@@ -14,7 +14,30 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.50-rc.2] - 2026-05-07
+
+Hot-fix re-cut of `v0.1.50-rc.1`. The rc.1 release-fork run failed
+at the npm self-upgrade step (`Cannot find module 'promise-retry'` —
+[npm/cli#6814](https://github.com/npm/cli/issues/6814) race when
+upgrading bundled npm 10.x → 11.x in-place). rc.1 was never published
+to the npm registry; the GitHub tag and failed Action run remain as
+historical record.
+
+### Fixed
+
+- `release-fork.yml`: pin `npm install -g npm@11.14.0 --force` instead
+  of `npm@latest`. `--force` bypasses the arborist module-graph race;
+  pinning to an explicit version makes the upgrade reproducible across
+  runs. Bump quarterly via VIB-87 drift detection.
+
+All other content of this release matches what rc.1 would have shipped
+(see "[0.1.50-rc.1]" placeholder below — kept for tag-history clarity).
+
 ## [0.1.50-rc.1] - 2026-05-07
+
+*Tag pushed but never published. Build failed at the npm-upgrade step
+before the publish step ran. See [0.1.50-rc.2] for the actual
+prerelease shipped under the `rc` dist-tag.*
 
 First **prerelease** of the 0.1.50 line. Cut to validate the npm Trusted
 Publisher (OIDC) path end-to-end before promoting to `latest`. Published

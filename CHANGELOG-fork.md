@@ -14,6 +14,35 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.48] - 2026-05-06
+
+### Fixed
+
+- **Claude executor model ID**: catalog used the bare-version `opus-4-7`
+  identifier, which the Claude Code CLI 2.x rejects with:
+      There's an issue with the selected model (opus-4-7). It may not
+      exist or you may not have access to it.
+  Canonical form is `claude-opus-4-7` (the `claude-` prefix is required
+  for specific-version IDs; bare `opus`/`sonnet`/`haiku` shortcuts remain
+  valid). Catalog now ships `claude-opus-4-7` as the ID; display name
+  unchanged ("Opus 4.7").
+- **Backwards-compat normalisation**: `apply_overrides` now rewrites the
+  legacy `model_id = "opus-4-7"` value (still present in users'
+  `profiles.json` `recently_used_models` from earlier fork builds) to
+  `claude-opus-4-7` at runtime. Users do not have to manually edit their
+  profile to pick up the fix.
+
+### Notes
+
+- The codex-side symptoms reported alongside this regression (`gpt-5.5
+  requires newer Codex`) were resolved in v0.1.47 by bumping the pinned
+  `@openai/codex` version. With v0.1.47+v0.1.48 both Codex's `gpt-5.5`
+  and Claude's Opus 4.7 should reach the underlying CLI without
+  rejection.
+- A separate VK-internal `ExecutionProcess not found` warning surfaced
+  during diagnosis is non-blocking (post-completion lifecycle log) —
+  tracked under VIB-88 for a focused fix.
+
 ## [0.1.47] - 2026-05-06
 
 ### Fixed

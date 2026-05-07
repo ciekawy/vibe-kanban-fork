@@ -312,7 +312,15 @@ fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscovered
             providers: vec![],
             models: vec![
                 ModelInfo {
-                    id: "opus-4-7".to_string(),
+                    // Full model ID required by Claude Code CLI 2.x. The
+                    // bare "opus-4-7" (without `claude-` prefix) is rejected
+                    // with `"There's an issue with the selected model
+                    // (opus-4-7). It may not exist or you may not have
+                    // access to it."`. Shortcuts `opus`/`sonnet`/`haiku`
+                    // below remain valid because the CLI explicitly accepts
+                    // them; specific-version IDs require the `claude-`
+                    // namespace.
+                    id: "claude-opus-4-7".to_string(),
                     name: "Opus 4.7".to_string(),
                     provider_id: None,
                     context_variants: standard_context_variants(),
@@ -360,11 +368,21 @@ fn default_discovered_options() -> crate::executor_discovery::ExecutorDiscovered
 impl StandardCodingAgentExecutor for ClaudeCode {
     fn apply_overrides(&mut self, executor_config: &ExecutorConfig) {
         if let Some(model_id) = &executor_config.model_id {
+            // Migrate the legacy bare-version model_id (`opus-4-7`) that
+            // earlier fork builds wrote into profiles.json. The Claude
+            // Code CLI rejects it with "...may not exist or you may not
+            // have access to it." The canonical form is `claude-<id>`.
+            // Shortcuts `opus`/`sonnet`/`haiku` and properly-prefixed
+            // ids pass through unchanged.
+            let normalized_model_id = match model_id.as_str() {
+                "opus-4-7" => "claude-opus-4-7".to_string(),
+                other => other.to_string(),
+            };
             // Reconstruct "model[variant]" form for the Claude CLI when a
             // non-default context variant is selected.
             let resolved = match &executor_config.context_variant_id {
-                Some(cv) if cv != "default" => format!("{model_id}[{cv}]"),
-                _ => model_id.clone(),
+                Some(cv) if cv != "default" => format!("{normalized_model_id}[{cv}]"),
+                _ => normalized_model_id,
             };
             self.model = Some(resolved);
         }

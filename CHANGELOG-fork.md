@@ -33,6 +33,23 @@ diverges enough to bump the SemVer line independently).
   each published tarball. Requires npm ≥ 11.5.1, installed explicitly
   on the runner since Node 22 ships npm 10.x.
 
+### Fixed
+
+- Codex executor: bumped `codex-protocol` Rust crate
+  `rust-v0.114.0` → `rust-v0.128.0` (and matching
+  `codex-app-server-protocol`) to align with the npx CLI pin already
+  shipped in v0.1.47 (VIB-90). Six source-incompatible changes were
+  patched: new required `detail` field on `ListMcpServerStatusParams`;
+  new required `memory_citation` field on `AgentMessageEvent` (two
+  construction sites); new `mcp_app_resource_uri` field on
+  `McpToolCallBeginEvent` (destructure now uses `..`); three removed
+  variants (`ListCustomPromptsResponse`, `ListRemoteSkillsResponse`,
+  `RemoteSkillDownloaded`) dropped from the catch-all match arm —
+  `ListRemoteSkillsResponse` was renamed to `ListSkillsResponse`
+  upstream and is already covered. The catch-all arm now ends with
+  `_ => {}` to make future codex bumps less brittle (new variants
+  we don't normalise no longer break compilation).
+
 ### DX
 
 - DX: pre-push git hook (VIB-84) runs frontend lint (`local-web:lint` +

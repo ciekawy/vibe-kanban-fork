@@ -27,7 +27,6 @@ concurrency:
 
 permissions:
   contents: write
-  id-token: write  # required for npm Trusted Publisher (OIDC)
 
 env:
   NODE_VERSION: '22'
@@ -272,57 +271,27 @@ jobs:
       - name: Publish to npm
         if: github.event_name == 'push' || (inputs.dry_run != true && inputs.publish_npm != false)
         working-directory: npx-cli
+        env:
+          # Classic auth (npm bearer token). VIB-91's OIDC + Trusted
+          # Publisher migration was reverted in v0.1.50-rc.7 after six
+          # release-fork runs (rc.1–rc.6) failed at the publish step:
+          # provenance signing via OIDC worked (sigstore log entries
+          # 1464077703 + 1464293475 for rc.4 + rc.6) but npm CLI 11.14.0
+          # never used OIDC for the actual PUT auth, returning either
+          # 404 (with placeholder auth from setup-node) or ENEEDAUTH
+          # (with auth fully stripped). Tracked as VIB-95.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           TARBALL="${{ steps.pack.outputs.tarball }}"
           VERSION="${{ steps.meta.outputs.version }}"
-
-          # Auth via npm Trusted Publisher (OIDC) — npm CLI 11.5+ exchanges
-          # the GitHub Actions id-token automatically when the package has
-          # a Trusted Publisher configured. No NODE_AUTH_TOKEN / classic
-          # NPM_TOKEN needed. `--provenance` attaches a signed SLSA
-          # provenance attestation.
-          #
-          # PROBLEM: `actions/setup-node@v4` with `registry-url:` writes
-          # a placeholder line `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}`
-          # into $NPM_CONFIG_USERCONFIG. With OIDC auth (no NODE_AUTH_TOKEN
-          # env var set), the placeholder is left as a literal sentinel
-          # (`XXXXX-XXXXX-XXXXX-XXXXX`). npm CLI then prefers that bogus
-          # auth over the OIDC token-exchange path → publish returns
-          # 404 (npm's "not found OR no permission" mask).
-          #
-          # Fix: strip ALL classic-auth signals so npm CLI falls through
-          # to the OIDC branch:
-          #   1. Strip `_authToken=` and `always-auth=` lines from the
-          #      userconfig .npmrc (rc.5 fix).
-          #   2. Unset the NODE_AUTH_TOKEN env var that setup-node sets to
-          #      the literal sentinel `XXXXX-XXXXX-XXXXX-XXXXX`. Even with
-          #      .npmrc cleaned, npm CLI sees this env var and treats it
-          #      as a classic-auth signal, skipping OIDC. (rc.6 fix.)
-          # The OIDC env vars (ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN, injected
-          # by GitHub Actions when `id-token: write` is granted) remain
-          # available, so npm CLI's OIDC branch takes over.
-          if [[ -n "${NPM_CONFIG_USERCONFIG:-}" && -f "$NPM_CONFIG_USERCONFIG" ]]; then
-            echo "Stripping classic-auth lines from $NPM_CONFIG_USERCONFIG..."
-            sed -i -E '/(^|\s)(_authToken|always-auth)=/d' "$NPM_CONFIG_USERCONFIG"
-            echo "--- .npmrc after strip ---"
-            cat "$NPM_CONFIG_USERCONFIG" || echo "(empty)"
-            echo "---"
-          fi
-          unset NODE_AUTH_TOKEN
-
-          # Sanity-check OIDC env presence (don't print actual values).
-          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?missing — id-token: write granted?}"
-          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?missing — id-token: write granted?}"
-          echo "OIDC env: REQUEST_URL set, REQUEST_TOKEN set."
-
           if [[ "$VERSION" =~ -(rc|beta|alpha|next)\.[0-9]+$ ]]; then
             DIST_TAG="${BASH_REMATCH[1]}"
             echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: $DIST_TAG)..."
-            npm publish "$TARBALL" --access public --provenance --tag "$DIST_TAG"
+            npm publish "$TARBALL" --access public --tag "$DIST_TAG"
           else
             echo "Publishing $TARBALL as @ciekawy/vibe-kanban@$VERSION (dist-tag: latest)..."
-            npm publish "$TARBALL" --access public --provenance
+            npm publish "$TARBALL" --access public
           fi
 
       - name: Create GitHub Release

@@ -14,7 +14,47 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+## [0.1.50-rc.7] - 2026-05-07
+
+Sixth hot-fix re-cut. After six release-fork runs (rc.1–rc.6)
+attempting to validate the npm Trusted Publisher (OIDC) migration
+from VIB-91, **the migration is reverted to classic `NPM_TOKEN`
+auth** in this release. Tracked as VIB-95 (separate followup).
+
+### Reverted
+
+- VIB-91 OIDC migration (in `release-fork.yml` only — the npm-side
+  Trusted Publisher trust on npmjs.com remains configured but
+  unused for now). Restored `NODE_AUTH_TOKEN: secrets.NPM_TOKEN`,
+  removed `id-token: write` permission, dropped `--provenance`.
+
+### Why reverted
+
+Empirical evidence across 6 runs:
+
+- **rc.4 + rc.6** (auth placeholder still in `.npmrc`): `npm publish
+  --provenance` successfully signed the provenance attestation via
+  GitHub Actions OIDC and pushed it to the sigstore transparency log
+  (logIndex 1464077703 + 1464293475). However, the actual tarball
+  PUT to `https://registry.npmjs.org/@ciekawy%2fvibe-kanban` returned
+  `404 Not Found` — npm's "either not found OR no permission" mask.
+- **rc.5** (auth fully stripped from `.npmrc`): `ENEEDAUTH` — npm CLI
+  did not attempt OIDC fallback at all.
+
+Conclusion: npm CLI 11.14.0 in our setup uses GitHub Actions OIDC
+ONLY for provenance signing, NOT for the registry PUT auth. The
+public docs imply auto-fallback should work; in practice it does
+not for this package + npm CLI combination. Burning ~13 min of
+GitHub Actions time per attempt is unsustainable for hill-climbing
+on this. VIB-95 will retry OIDC migration as a focused effort with
+fresh diagnostic groundwork.
+
 ## [0.1.50-rc.6] - 2026-05-07
+
+*Provenance signed (sigstore logIndex 1464293475); PUT failed with
+404. Diagnosed as npm CLI not using OIDC for registry auth despite
+docs implying it should. See [0.1.50-rc.7] for the actual prerelease
+shipped (classic NPM_TOKEN).*
 
 Fifth hot-fix re-cut. rc.5 stripped the `_authToken=` from `.npmrc`
 but failed with `ENEEDAUTH` — npm CLI never tried OIDC at all. Reason:

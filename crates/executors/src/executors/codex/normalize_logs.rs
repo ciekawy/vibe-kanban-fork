@@ -20,8 +20,9 @@ use codex_protocol::{
         ExecCommandOutputDeltaEvent, ExecOutputStream, ExitedReviewModeEvent,
         FileChange as CodexProtoFileChange, ItemCompletedEvent, ItemStartedEvent, McpInvocation,
         McpToolCallBeginEvent, McpToolCallEndEvent, ModelRerouteEvent, PatchApplyBeginEvent,
-        PatchApplyEndEvent, PlanDeltaEvent, RequestUserInputEvent, StreamErrorEvent,
-        ViewImageToolCallEvent, WarningEvent, WebSearchBeginEvent, WebSearchEndEvent,
+        PatchApplyEndEvent, PlanDeltaEvent, ReasoningContentDeltaEvent, RequestUserInputEvent,
+        StreamErrorEvent, ViewImageToolCallEvent, WarningEvent, WebSearchBeginEvent,
+        WebSearchEndEvent,
     },
 };
 use futures::StreamExt;
@@ -699,6 +700,11 @@ pub fn normalize_logs(
                     upsert_normalized_entry(&msg_store, index, entry, is_new);
                 }
                 EventMsg::AgentReasoningDelta(AgentReasoningDeltaEvent { delta }) => {
+                    state.assistant = None;
+                    let (entry, index, is_new) = state.thinking_append(delta);
+                    upsert_normalized_entry(&msg_store, index, entry, is_new);
+                }
+                EventMsg::ReasoningContentDelta(ReasoningContentDeltaEvent { delta, .. }) => {
                     state.assistant = None;
                     let (entry, index, is_new) = state.thinking_append(delta);
                     upsert_normalized_entry(&msg_store, index, entry, is_new);
@@ -1462,7 +1468,6 @@ pub fn normalize_logs(
                 | EventMsg::ItemStarted(..)
                 | EventMsg::ItemCompleted(..)
                 | EventMsg::AgentMessageContentDelta(..)
-                | EventMsg::ReasoningContentDelta(..)
                 | EventMsg::ReasoningRawContentDelta(..)
                 | EventMsg::ListSkillsResponse(..)
                 | EventMsg::SkillsUpdateAvailable
@@ -1766,5 +1771,61 @@ impl ToNormalizedEntryOpt for Approval {
                 metadata: None,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc, time::Duration};
+
+    use codex_app_server_protocol::JSONRPCNotification;
+    use codex_protocol::protocol::{EventMsg, ReasoningContentDeltaEvent};
+    use serde_json::json;
+    use workspace_utils::{log_msg::LogMsg, msg_store::MsgStore};
+
+    use super::normalize_logs;
+    use crate::logs::{NormalizedEntryType, utils::patch::extract_normalized_entry_from_patch};
+
+    #[tokio::test]
+    async fn reasoning_content_delta_produces_thinking_entry() {
+        let msg_store = Arc::new(MsgStore::new());
+        let notification = JSONRPCNotification {
+            method: "codex/event".to_string(),
+            params: Some(json!({
+                "msg": EventMsg::ReasoningContentDelta(ReasoningContentDeltaEvent {
+                    thread_id: "thread-1".to_string(),
+                    turn_id: "turn-1".to_string(),
+                    item_id: "item-1".to_string(),
+                    delta: "Thinking through the fix".to_string(),
+                    summary_index: 0,
+                })
+            })),
+        };
+
+        msg_store.push_stdout(format!(
+            "{}\n",
+            serde_json::to_string(&notification).unwrap()
+        ));
+        msg_store.push_finished();
+
+        normalize_logs(msg_store.clone(), Path::new("/tmp/test-worktree"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let entries = msg_store
+            .get_history()
+            .into_iter()
+            .filter_map(|msg| match msg {
+                LogMsg::JsonPatch(patch) => extract_normalized_entry_from_patch(&patch),
+                _ => None,
+            })
+            .map(|(_, entry)| entry)
+            .collect::<Vec<_>>();
+
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(
+            entries[0].entry_type,
+            NormalizedEntryType::Thinking
+        ));
+        assert_eq!(entries[0].content, "Thinking through the fix");
     }
 }

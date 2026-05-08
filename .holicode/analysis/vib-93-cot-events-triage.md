@@ -23,11 +23,11 @@ The variants below are the ones whose names plausibly relate to reasoning, think
 | Variant | Struct shape | Upstream emission path / condition | Explicitly handled in local normalizer? | Suspect for VIB-93? |
 |---|---|---|---|---|
 | `AgentReasoning` | `AgentReasoningEvent { text: String }` | Legacy event synthesized from persisted `ReasoningItem.summary_text` in `protocol/src/items.rs`. Final summary blocks, not incremental stream. | Yes. `normalize_logs.rs:712-716` | Medium. Final-only, not the live stream carrier. |
-| `AgentReasoningDelta` | `AgentReasoningDeltaEvent { delta: String }` | Legacy event synthesized from canonical `ReasoningContentDelta` via `HasLegacyEvent`, then re-sent by `session/mod.rs:1490-1496`. | Yes. `normalize_logs.rs:701-705` | Medium. Works if legacy fan-out still reaches this client. |
+| `AgentReasoningDelta` | `AgentReasoningDeltaEvent { delta: String }` | Legacy event synthesized from canonical `ReasoningContentDelta` via `HasLegacyEvent`, then re-sent by `session/mod.rs:1490-1496`. | Yes. `normalize_logs.rs:701-705` | Low/Medium. Upstream currently fans this out unconditionally, which weakens it as the primary failure mode. |
 | `AgentReasoningRawContent` | `AgentReasoningRawContentEvent { text: String }` | Legacy final raw reasoning content from `ReasoningItem.raw_content`; only emitted when `show_raw_agent_reasoning` is enabled. | No. Ignored at `normalize_logs.rs:1448` | Low for default UX; relevant only when raw reasoning is enabled. |
 | `AgentReasoningRawContentDelta` | `AgentReasoningRawContentDeltaEvent { delta: String }` | Legacy streamed raw reasoning delta synthesized from canonical `ReasoningRawContentDelta`; only useful when raw reasoning is surfaced. | No. Ignored at `normalize_logs.rs:1449` | Medium. If some models only expose raw reasoning text, this client drops it. |
 | `AgentReasoningSectionBreak` | `AgentReasoningSectionBreakEvent { item_id: String, summary_index: i64 }` | Sent on `ResponseEvent::ReasoningSummaryPartAdded` in `core/src/session/turn.rs:2173-2180`. Marks a new reasoning-summary section. | Partially. `normalize_logs.rs:718-723` just clears state; no UI artifact. | Low/Medium. Not sufficient alone to blank the panel, but it can affect segmentation. |
-| `ReasoningContentDelta` | `ReasoningContentDeltaEvent { thread_id, turn_id, item_id, delta, summary_index }` | Canonical streamed reasoning-summary text. Sent directly from `ResponseEvent::ReasoningSummaryDelta` in `core/src/session/turn.rs:2155-2168`. Also mapped to legacy `AgentReasoningDelta` by `HasLegacyEvent`. | No. Ignored at `normalize_logs.rs:1465` | **High.** This is the cleanest match for “reasoning stream exists upstream but panel stays empty.” |
+| `ReasoningContentDelta` | `ReasoningContentDeltaEvent { thread_id, turn_id, item_id, delta, summary_index }` | Canonical streamed reasoning-summary text. Sent directly from `ResponseEvent::ReasoningSummaryDelta` in `core/src/session/turn.rs:2155-2168`. Also mapped to legacy `AgentReasoningDelta` by `HasLegacyEvent`. | No. Ignored at `normalize_logs.rs:1465` | Medium. Risky long-term, but not the strongest immediate culprit while unconditional legacy fan-out remains in place. |
 | `ReasoningRawContentDelta` | `ReasoningRawContentDeltaEvent { thread_id, turn_id, item_id, delta, content_index }` | Canonical streamed raw reasoning text. Sent directly from `ResponseEvent::ReasoningContentDelta` in `core/src/session/turn.rs:2185-2198`. Also mapped to legacy `AgentReasoningRawContentDelta`. | No. Ignored at `normalize_logs.rs:1466` | Medium/High. Strong suspect if newer models produce raw reasoning without usable summary deltas. |
 | `ModelVerification` | `ModelVerificationEvent { verifications: Vec<ModelVerification> }` | Emitted via `emit_model_verification()` in `core/src/session/mod.rs:2457-2466` when backend wants extra account verification. Not a reasoning text carrier. | No explicit arm; falls through wildcard. | Low. Reasoning-adjacent by name only. |
 | `GuardianAssessment` | `GuardianAssessmentEvent { id, target_item_id, turn_id, status, risk_level, user_authorization, rationale, decision_source, action }` | Emitted by guardian approval-review lifecycle in `core/src/guardian/review.rs` before and after reviewed actions. Not model reasoning content. | No explicit arm; falls through wildcard. | Low. Safety-review state, not thinking text. |
@@ -52,13 +52,17 @@ And then everything else is silently dropped by the new wildcard:
 
 Evidence-backed reading:
 
-- Upstream `codex` now has a canonical reasoning stream (`ReasoningContentDelta`, `ReasoningRawContentDelta`) and still emits legacy mirrors afterward.
-- This client only normalizes the legacy layer.
-- If a newer transport path, app-server mode, or model-specific code path stops mirroring legacy events to this client, Vibe Kanban would show exactly the reported failure: final assistant text renders, but the live thinking panel is empty.
+- Upstream `codex` now has canonical reasoning streams (`ReasoningContentDelta`, `ReasoningRawContentDelta`) and still emits legacy mirrors afterward.
+- For `ReasoningContentDelta`, that legacy fan-out is unconditional in the inspected upstream code: `HasLegacyEvent` always yields `AgentReasoningDelta`, and `session/mod.rs:1490-1496` sends both the canonical event and the legacy mirror on the same channel.
+- That means the local `AgentReasoningDelta` arm at [`normalize_logs.rs:701-705`](../../crates/executors/src/executors/codex/normalize_logs.rs) should still populate the `Thinking` panel for any model that emits summary reasoning deltas.
 
 Inference:
 
-- The Codex executor is structurally brittle after the v0.128.0 bump. Even if legacy mirroring still works for some models today, the explicit ignore of canonical reasoning deltas plus the wildcard makes silent regression very plausible for non-default models.
+- The more plausible Codex-side failure mode is raw-vs-summary emission, not canonical-vs-legacy summary handling:
+  - if a non-default model emits `ReasoningRawContentDelta` but no `ReasoningContentDelta`,
+  - then both the canonical raw delta (`normalize_logs.rs:1466`) and its unconditional legacy mirror `AgentReasoningRawContentDelta` (`normalize_logs.rs:1449`) are dropped,
+  - which would match “final assistant message renders, thinking panel stays empty.”
+- The executor is still structurally brittle after the v0.128.0 bump because canonical reasoning variants are ignored and the wildcard hides future drift, but the summary-delta path alone is not enough to explain the symptom from the code inspected here.
 
 ## Section 2 — Claude side
 
@@ -117,11 +121,13 @@ The parser is strict about reasoning block shapes:
 
 - `ClaudeContentItem` recognizes only `text`, `thinking`, `tool_use`, `tool_result` at [`claude.rs:2501-2520`](../../crates/executors/src/executors/claude.rs)
 - `ClaudeContentBlockDelta` recognizes only `text_delta`, `thinking_delta`, `signature_delta` at [`claude.rs:2552-2566`](../../crates/executors/src/executors/claude.rs)
-- Unknown variants deserialize to `Unknown` and are effectively ignored
+- `ClaudeStreamEvent` and `ClaudeContentBlockDelta` have `Unknown` fallbacks that are effectively ignored, but `ClaudeContentItem` does not. Unknown content-block shapes can therefore fail the parent stream-event deserialization and surface as `ClaudeJson::Unknown`, which is rendered as a `SystemMessage` with the prefix `Unrecognized JSON message:` at [`claude.rs:2014-2026`](../../crates/executors/src/executors/claude.rs)
 
 Implication:
 
-- If newer Claude Code output for non-default models switched from `thinking` / `thinking_delta` to another reasoning block tag, this executor would silently drop it while still rendering the final assistant text.
+- If newer Claude Code output for non-default models switched from `thinking` / `thinking_delta` to another reasoning block tag, this executor could either:
+  - silently ignore unknown delta/event variants, or
+  - surface `Unrecognized JSON message:` system messages when an unknown content-block type breaks stream-event deserialization.
 
 Inference:
 
@@ -130,21 +136,22 @@ Inference:
 
 ## Section 3 — Hypothesis ranking
 
-### 1. Codex canonical reasoning deltas are being dropped locally
+### 1. Codex raw reasoning deltas are being dropped locally
 
 Confidence: medium-high for Codex, low for Claude.
 
 Evidence:
 
-- Upstream canonical stream is `ReasoningContentDelta`.
-- Local normalizer ignores it.
+- Upstream `ReasoningRawContentDelta` is mirrored unconditionally to `AgentReasoningRawContentDelta`.
+- Local normalizer ignores both the canonical raw event and its legacy mirror.
 - VIB-90 introduced a silent-drop wildcard instead of exhaustiveness.
+- By contrast, summary deltas already have a handled legacy mirror (`AgentReasoningDelta`), which weakens the “canonical summary delta is missing locally” story.
 
 Dev-loop confirmation:
 
 - Run a Codex session with `gpt-5.5` and trace raw JSON notifications.
-- Confirm whether the trace contains `ReasoningContentDelta` but the local normalized conversation never gains `Thinking` entries.
-- If yes, the bug is local normalization, not upstream model behavior.
+- Confirm whether the trace contains `ReasoningRawContentDelta` / `AgentReasoningRawContentDelta` without `ReasoningContentDelta` / `AgentReasoningDelta`.
+- If yes, the bug is local normalization of the raw-reasoning family, not summary handling.
 
 ### 2. Claude stream shape drift: newer models emit non-`thinking_delta` reasoning blocks
 
@@ -153,14 +160,14 @@ Confidence: medium.
 Evidence:
 
 - Local Claude parser accepts only `thinking` / `thinking_delta`.
-- Unknown block types are silently ignored.
+- Unknown content-block shapes can produce `Unrecognized JSON message:` system messages instead of silent drops.
 - This fits the “final message OK, thinking panel empty” symptom for non-default Opus if the CLI output shape changed by model or context variant.
 
 Dev-loop confirmation:
 
 - Run `claude-opus-4-7[1m]` with `--effort high`.
 - Capture raw stream-json lines.
-- If stream events contain non-`thinking_delta` reasoning blocks or `Unknown`-mapped content, the parser is the culprit.
+- If stream events contain non-`thinking_delta` reasoning blocks or the UI logs `Unrecognized JSON message:` system entries during streaming, the parser is the culprit.
 
 ### 3. Claude implicit-effort gating misses Haiku-family models
 
@@ -180,7 +187,7 @@ Dev-loop confirmation:
 
 ## Section 4 — Quick-win patches (DO NOT APPLY YET)
 
-### Patch candidate 1: Codex normalize canonical reasoning deltas
+### Patch candidate 1: Codex normalize the raw-reasoning gap, not the summary stream
 
 Files:
 
@@ -188,16 +195,17 @@ Files:
 
 Suggested edit:
 
-- Add a named arm for `EventMsg::ReasoningContentDelta(ReasoningContentDeltaEvent { delta, .. })`
-- Route it through the same code path currently used by `AgentReasoningDelta`
-- Optionally add `ReasoningRawContentDelta` handling too, either:
-  - mapped to the same `Thinking` panel when no summary stream exists, or
-  - kept behind a raw-reasoning feature flag
+- Do **not** naively add `ReasoningContentDelta` -> `thinking_append(delta)` while keeping the existing `AgentReasoningDelta` arm.
+- Upstream currently sends both the canonical summary delta and its legacy mirror on the same channel, so that change would duplicate thinking text.
+- Instead, target the actual gap:
+  - add handling for `ReasoningRawContentDelta` and/or `AgentReasoningRawContentDelta`, or
+  - if adopting canonical summary events, replace or dedupe the legacy summary path rather than handling both independently.
 
-Pseudo-shape:
+Pseudo-shape for the raw-family path:
 
 ```rust
-EventMsg::ReasoningContentDelta(ReasoningContentDeltaEvent { delta, .. }) => {
+EventMsg::AgentReasoningRawContentDelta(AgentReasoningRawContentDeltaEvent { delta })
+| EventMsg::ReasoningRawContentDelta(ReasoningRawContentDeltaEvent { delta, .. }) => {
     state.assistant = None;
     let (entry, index, is_new) = state.thinking_append(delta);
     upsert_normalized_entry(&msg_store, index, entry, is_new);
@@ -206,7 +214,7 @@ EventMsg::ReasoningContentDelta(ReasoningContentDeltaEvent { delta, .. }) => {
 
 Why it is a quick win:
 
-- It aligns this client with the canonical v0.128.0 protocol instead of relying on legacy mirrors.
+- It targets the family of events that is currently fully dropped and is a better fit for the symptom than the already-mirrored summary path.
 
 ### Patch candidate 2: Codex stop silently swallowing new reasoning-like variants
 
@@ -242,11 +250,11 @@ Why it is a quick win:
 
 ## Provisional conclusion
 
-The strongest concrete bug in-tree is on the Codex side: the local normalizer ignores canonical v0.128.0 reasoning delta events while relying on legacy mirrors. On the Claude side, I found no Opus-specific filter, but I did find two brittle spots: strict `thinking_delta` parsing and a hardcoded implicit-effort allowlist that excludes Haiku-family models.
+The strongest concrete bug in-tree is on the Codex side: the local normalizer fully drops the raw-reasoning family (`ReasoningRawContentDelta` and `AgentReasoningRawContentDelta`), while the summary-delta path still has an unconditional upstream legacy mirror. On the Claude side, I found no Opus-specific filter, but I did find two brittle spots: strict `thinking_delta` parsing and a hardcoded implicit-effort allowlist that excludes Haiku-family models.
 
 Retitle / re-scope recommendation:
 
 - Keep VIB-93 title broadly as-is.
 - If trace capture confirms both issues, split implementation into two fix tracks under the same ticket:
-  - Codex: canonical reasoning delta normalization
+  - Codex: raw-reasoning normalization and unknown-event hardening
   - Claude: model-capability defaulting and/or new reasoning block parsing

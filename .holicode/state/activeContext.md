@@ -83,22 +83,19 @@ via `mcp__vibe_kanban__start_workspace_session`.
 
 ## Open Questions/Decisions
 <!-- APPEND-ONLY — Prefix with tracker ID -->
+- [VIB-98] [2026-05-08] **APPROVED by user (`approve all`)**:
+  - Thinking blocks routed via AG-UI `Custom { name: "thinking" }` in
+    v0.1 (Reasoning* events deferred to v0.2 / TD-FOLLOWUP-3).
+  - Per-turn `Bun.spawn(claude)` in v0.1 (long-running stream-json
+    deferred to v0.2 / TD-FOLLOWUP-1).
+  - Hard `cloc` LOC gate at 2000 in T8 (with `AGENT_SHELL_LOC_OVERRIDE=1`
+    escape hatch).
+  - T1 path documents `curl -fsSL https://bun.sh/install | bash` as a
+    per-workspace prereq (Coder base-image change is NOT in scope for
+    VIB-98; revisit later if needed).
 - [VIB-98] **TD-FOLLOWUPs (1-9)** — deferred work named in
-  `02-technical-design.md` §10. Long-running claude subprocess,
-  setMessages/branching, AG-UI Reasoning* events, multi-session,
-  token-usage gauge, multi-CLI adapter, HITL approvals, SQLite store,
-  worktree spawn. Each gets its own VK issue at v0.2 planning time.
-- [VIB-98] **`Custom { name: "thinking" }` vs AG-UI Reasoning* events**
-  — v0.1 routes thinking through `Custom` for SLOC budget; v0.2
-  promotes to formal Reasoning* events when adding multi-CLI. User may
-  override during spec review.
-- [VIB-98] **Per-turn spawn vs long-running claude subprocess** — v0.1
-  spawns a new subprocess per turn (simpler cancel); v0.2 may revisit
-  long-running mode (TD-FOLLOWUP-1). User may override.
-- [VIB-98] **LOC budget pressure** — v0.1 target 500-2000 SLOC. If real
-  implementation overshoots, T7 reports a soft warning and T8 either
-  remediates or justifies the gap. Not a hard fail unless user wants
-  it to be.
+  `02-technical-design.md` §10. Each gets its own VK issue at v0.2
+  planning time.
 - [VIB-60] Confirm npm scope (`@ciekawy/...`?) and Docker registry/tag scheme.
 - [VIB-60] Maintain a `CHANGELOG-fork.md` or rely on git/tags?
 - [VIB-63] Scope of OpenCode parity: at minimum match Opus 4.7 + GPT 5.5; decide whether

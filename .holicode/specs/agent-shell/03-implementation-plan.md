@@ -42,14 +42,18 @@ real `simple_id`s (e.g., `VIB-99`).
 
 | Task | Title | Size | Blocks | Blocked by | VK simple_id | VK uuid |
 |---|---|---|---|---|---|---|
-| T1 | agent-shell T1: workspace setup (Bun + Hono + Vite skeleton) | S | T2 | — | _filled in Phase 5_ | _filled in Phase 5_ |
-| T2 | agent-shell T2: backend process spawner + stream-json parser | S | T3 | T1 | _filled in Phase 5_ | _filled in Phase 5_ |
-| T3 | agent-shell T3: backend AG-UI emitter over SSE | S | T4 | T2 | _filled in Phase 5_ | _filled in Phase 5_ |
-| T4 | agent-shell T4: frontend useAgentShellRuntime (assistant-ui ExternalStoreRuntime) | S | T5, T6 | T3 | _filled in Phase 5_ | _filled in Phase 5_ |
-| T5 | agent-shell T5: frontend message rendering (markdown + thinking + tool placeholder) | S | T7 | T4 | _filled in Phase 5_ | _filled in Phase 5_ |
-| T6 | agent-shell T6: frontend composer wiring (send + cancel) | XS | T7 | T4 | _filled in Phase 5_ | _filled in Phase 5_ |
-| T7 | agent-shell T7: E2E Playwright with mocked stream-json fixture | S | T8 | T5, T6 | _filled in Phase 5_ | _filled in Phase 5_ |
-| T8 | agent-shell T8: docs + side-by-side runbook + cloc gate | XS | — | T7 | _filled in Phase 5_ | _filled in Phase 5_ |
+| T1 | agent-shell T1: workspace setup (Bun + Hono + Vite skeleton) | S | T2 | — | VIB-99 | `7c32cdcb-a011-4bc4-ab14-23e48b0dba4b` |
+| T2 | agent-shell T2: backend process spawner + stream-json parser | S | T3 | T1 | VIB-100 | `983af76e-8e4f-44e2-8aeb-c1de2e945744` |
+| T3 | agent-shell T3: backend AG-UI emitter over SSE | S | T4 | T2 | VIB-101 | `9b0b385e-2eb8-48d4-9657-4444c630028c` |
+| T4 | agent-shell T4: frontend useAgentShellRuntime (assistant-ui ExternalStoreRuntime) | S | T5, T6 | T3 | VIB-102 | `b37677a3-9257-44b5-9336-f3c68bfaaa5a` |
+| T5 | agent-shell T5: frontend message rendering (markdown + thinking + tool placeholder) | S | T7 | T4 | VIB-103 | `64ca646a-341c-4662-aba1-0291a34d45fc` |
+| T6 | agent-shell T6: frontend composer wiring (send + cancel) | XS | T7 | T4 | VIB-104 | `195b6cb2-f0bf-4508-b630-04c60eef3aa5` |
+| T7 | agent-shell T7: E2E Playwright with mocked stream-json fixture | S | T8 | T5, T6 | VIB-105 | `f733e973-28eb-4c04-a6dc-901458192a3a` |
+| T8 | agent-shell T8: docs + side-by-side runbook + cloc gate | XS | — | T7 | VIB-106 | `ca7d1ca9-4f97-4834-9967-fb8006a5554b` |
+
+**Tracker relationships**: blocking edges T1→T2, T2→T3, T3→T4, T4→T5, T4→T6,
+T5→T7, T6→T7, T7→T8 are recorded in Vibe Kanban via
+`mcp__vibe_kanban__create_issue_relationship` (relationship_type: `blocking`).
 
 ## Effort Estimate
 

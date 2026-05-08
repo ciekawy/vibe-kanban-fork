@@ -72,6 +72,15 @@ nohup ssh \
   dev-box >"$LOCAL_TUNNEL_LOG" 2>&1 &
 echo $! >"$LOCAL_TUNNEL_PID_FILE"
 
+sleep 1
+if ! kill -0 "$(cat "$LOCAL_TUNNEL_PID_FILE")" >/dev/null 2>&1; then
+  cat "$LOCAL_TUNNEL_LOG" >&2 || true
+  die "SSH tunnel exited before becoming ready"
+fi
+
+wait_for_local_port "$LOCAL_FRONTEND_PORT" || die "frontend tunnel did not come up on localhost:$LOCAL_FRONTEND_PORT"
+wait_for_local_port "$LOCAL_BACKEND_PORT" || die "backend tunnel did not come up on localhost:$LOCAL_BACKEND_PORT"
+
 save_state
 
 cat <<EOF

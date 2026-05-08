@@ -59,6 +59,7 @@ save_state
 write_ssh_config
 
 wait_for_ssh "$SERVER_IPV4"
+wait_for_cloud_init
 bootstrap_remote_host
 sync_repo_to_remote
 install_repo_dependencies

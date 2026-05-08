@@ -235,6 +235,30 @@ wait_for_ssh() {
   die "timed out waiting for SSH on $ip"
 }
 
+wait_for_cloud_init() {
+  log "waiting for cloud-init to finish on $SERVER_NAME"
+  ssh -F "$SSH_CONFIG_FILE" dev-box 'bash -s' <<'EOF'
+set -euo pipefail
+if command -v cloud-init >/dev/null 2>&1; then
+  cloud-init status --wait >/dev/null
+fi
+EOF
+}
+
+wait_for_local_port() {
+  local port="$1"
+  local retries="${2:-30}"
+  local i
+  for ((i = 1; i <= retries; i++)); do
+    if bash -lc "exec 3<>/dev/tcp/127.0.0.1/$port" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+
+  return 1
+}
+
 write_ssh_config() {
   cat >"$SSH_CONFIG_FILE" <<EOF
 Host dev-box

@@ -56,3 +56,38 @@ Do not manually edit shared/remote-types.ts, instead edit crates/remote/src/bin/
 - Use `.env` for local overrides; never commit secrets. Key envs: `FRONTEND_PORT`, `BACKEND_PORT`, `HOST` 
 - Dev ports and assets are managed by `scripts/setup-dev-environment.js`.
 
+## HoliCode Workflow & Agent Dispatch (must read for any agent in this repo)
+
+This fork uses the HoliCode framework (`.holicode/`) for spec-driven, multi-session work. **Every agent operating in this repo must follow these dispatch principles** — they are not enforced by the skills; they are enforced by you.
+
+### Core principle: tracked issues run in dedicated VK workspaces, not as Task subagents
+
+A "tracked issue" is anything created in the Vibe Kanban issue tracker (epic, story, task, sub-issue) that represents work whose progress should be visible across sessions and reviewable as a unit.
+
+- **Use `mcp__vibe_kanban__start_workspace_session`** to dispatch tracked issues. This spawns a fresh autonomous Claude/Codex/etc. session in its own worktree, with its own context, that reports back via `agent-session-protocol`. This is the canonical HoliCode pattern.
+- **Do NOT use the `Agent` tool with `subagent_type=spec-workflow` / `task-implement` / `orchestrate-story` etc. for tracked issue execution.** Task subagents inherit the parent's context, pollute it, and break the per-issue workspace audit trail.
+- Task subagents (`Agent` tool) ARE appropriate for: parallel research/recon dispatches, intra-issue sub-tasks that shouldn't pollute the parent's context (e.g., a long file scan whose summary is enough), quick verifications.
+- Decision rule: "is this work a HoliCode-tracked issue?" → yes → `start_workspace_session`. No → Task subagent or direct execution.
+
+### Verify simple_id immediately after issue creation
+
+`mcp__vibe_kanban__create_issue` returns a UUID. The human-readable identifier (`simple_id` like `VIB-98`) is assigned by the backend. **Always follow `create_issue` with `mcp__vibe_kanban__get_issue` (or use the `simple_id` returned) and reference the issue by its `simple_id` in commit messages, branch names, and inter-session comms.** Do not assume sequential numbering — verify.
+
+### Skills baseline (in `.claude/skills/`)
+
+- `agent-session-protocol` — A2A YAML front-matter protocol for parent ↔ child session comms. Use whenever a child session must report completion / ask / escalate problems.
+- `dev-review-loop` — peer-review loop after implementation, before PR. A second session reviews; the implementing session validates findings; loop until sign-off.
+- `workspace-orchestrate` — wraps `start_workspace_session` with branching/PR conventions.
+- `task-implement` — picks up a planned task spec and implements it.
+- `agentic-env-lifecycle` — push → PR → merge handoff after sign-off.
+
+### Runtime autonomy responsibilities (skills don't enforce these — you must)
+
+- **No preassumptions**: verify before acting. If a command, file path, dependency, or API behavior is uncertain, run a check (`grep`, `ls`, `--help`, `WebSearch`) before committing to a plan.
+- **Proactive sync**: surface progress, blockers, and surprises to the parent session without being asked. Don't batch up bad news.
+- **Proactive conflict resolution**: when working in a worktree where another agent may be active, watch for branch divergence, file conflicts, and stale state. Resolve early, escalate to parent if scope of conflict exceeds local fix.
+- **Web research when stuck**: use `WebSearch` and `WebFetch` rather than guessing.
+- **Bias to verification**: at the end of any non-trivial change, run the project's checks (`pnpm run check`, `pnpm run lint`, targeted `cargo test -p <crate>`, Playwright spec, etc.) and only mark complete after green output.
+
+Detail and rationale: `.holicode/state/systemPatterns.md` § HoliCode Dispatch Protocol.
+

@@ -14,6 +14,11 @@ diverges enough to bump the SemVer line independently).
 
 ## [Unreleased]
 
+### Fixed
+
+- VIB-95: normalized canonical Codex `ReasoningContentDelta` events so the
+  CoT panel no longer stays empty for non-default Codex models.
+
 ## [0.1.50-rc.7] - 2026-05-07
 
 Sixth hot-fix re-cut. After six release-fork runs (rc.1–rc.6)

@@ -50,7 +50,9 @@ write_ssh_config
 
 if [[ "$SERVER_STATUS" != "running" ]]; then
   log "powering on $SERVER_NAME"
-  hcloud_run server poweron "$SERVER_ID" >/dev/null || true
+  if ! hcloud_run server poweron "$SERVER_ID" >/dev/null; then
+    warn "poweron returned non-zero for $SERVER_NAME ($SERVER_ID); SSH may time out"
+  fi
 fi
 
 server_json="$(server_json_by_id "$SERVER_ID")"

@@ -14,4 +14,4 @@ if (($# == 0)); then
   exec ssh -F "$SSH_CONFIG_FILE" dev-box
 fi
 
-exec ssh -F "$SSH_CONFIG_FILE" dev-box "$*"
+exec ssh -F "$SSH_CONFIG_FILE" dev-box "$@"

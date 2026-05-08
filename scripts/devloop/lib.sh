@@ -136,8 +136,9 @@ set_server_from_json() {
 ensure_server_from_state_or_selector() {
   load_state
   if [[ -n "${SERVER_ID:-}" ]]; then
-    if server_json_by_id "$SERVER_ID" >/dev/null 2>&1; then
-      set_server_from_json "$(server_json_by_id "$SERVER_ID")"
+    local server_json
+    if server_json="$(server_json_by_id "$SERVER_ID" 2>/dev/null)"; then
+      set_server_from_json "$server_json"
       return 0
     fi
   fi
@@ -275,13 +276,6 @@ ssh_devbox() {
   ssh -F "$SSH_CONFIG_FILE" dev-box "$@"
 }
 
-run_remote_script() {
-  local script="$1"
-  ssh -F "$SSH_CONFIG_FILE" dev-box "bash -s" <<EOF
-$script
-EOF
-}
-
 bootstrap_remote_host() {
   log "bootstrapping remote toolchain on $SERVER_NAME ($SERVER_IPV4)"
   ssh -F "$SSH_CONFIG_FILE" dev-box \
@@ -294,12 +288,11 @@ set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 mkdir -p "$REMOTE_BASE_DIR/logs" /root/.cargo/bin
+export PATH="/root/.cargo/bin:$PATH"
 
 if ! command -v rustup >/dev/null 2>&1; then
   curl https://sh.rustup.rs -sSf | sh -s -- -y --profile default
 fi
-
-export PATH="/root/.cargo/bin:$PATH"
 
 if ! rustup toolchain list | grep -Fq "$RUST_TOOLCHAIN"; then
   rustup toolchain install "$RUST_TOOLCHAIN"
@@ -350,7 +343,7 @@ sync_repo_to_remote() {
     --exclude '.vscode' \
     --exclude 'dist' \
     --exclude 'dev_assets' \
-    -e "ssh -F $SSH_CONFIG_FILE" \
+    -e "ssh -F '$SSH_CONFIG_FILE'" \
     "$REPO_ROOT/" "dev-box:$REMOTE_REPO_DIR/"
 }
 

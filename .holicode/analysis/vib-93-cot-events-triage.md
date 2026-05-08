@@ -198,14 +198,14 @@ Suggested edit:
 - Do **not** naively add `ReasoningContentDelta` -> `thinking_append(delta)` while keeping the existing `AgentReasoningDelta` arm.
 - Upstream currently sends both the canonical summary delta and its legacy mirror on the same channel, so that change would duplicate thinking text.
 - Instead, target the actual gap:
-  - add handling for `ReasoningRawContentDelta` and/or `AgentReasoningRawContentDelta`, or
+  - handle **one** raw-reasoning representation only (`ReasoningRawContentDelta` or `AgentReasoningRawContentDelta`), or
+  - add explicit dedupe before append if both representations must be accepted, using identity such as `item_id + content_index + delta`, or
   - if adopting canonical summary events, replace or dedupe the legacy summary path rather than handling both independently.
 
-Pseudo-shape for the raw-family path:
+Pseudo-shape for a legacy-only raw-family path:
 
 ```rust
-EventMsg::AgentReasoningRawContentDelta(AgentReasoningRawContentDeltaEvent { delta })
-| EventMsg::ReasoningRawContentDelta(ReasoningRawContentDeltaEvent { delta, .. }) => {
+EventMsg::AgentReasoningRawContentDelta(AgentReasoningRawContentDeltaEvent { delta }) => {
     state.assistant = None;
     let (entry, index, is_new) = state.thinking_append(delta);
     upsert_normalized_entry(&msg_store, index, entry, is_new);

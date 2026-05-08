@@ -53,6 +53,66 @@ flowchart LR
 - Per-executor isolation: new model support belongs in the corresponding executor crate
   plus the model-config UI; avoid leaking provider specifics elsewhere.
 
+## HoliCode Dispatch Protocol
+
+A short, durable record of the dispatch model that all agents working in this repo must
+follow. Mirrored at `vibe-kanban/CLAUDE.md` § HoliCode Workflow & Agent Dispatch (which is
+the canonical source loaded by every session). This file is the detailed companion.
+
+### Dispatch decision tree
+
+```
+Is the work a HoliCode-tracked issue (epic / story / task in VK)?
+├─ YES → mcp__vibe_kanban__start_workspace_session  ← ONLY correct path
+│         - Spawns fresh autonomous session in its own worktree
+│         - Inherits zero context from parent (clean slate)
+│         - Reports back via agent-session-protocol completion message
+│         - Worktree merges back to feature branch via dev-review-loop
+│
+└─ NO  → Decide between:
+         ├─ Task subagent (Agent tool, e.g. subagent_type=Explore / general-purpose)
+         │  - Use for: research dispatches, file scans, verifications,
+         │    intra-issue sub-tasks that should not pollute the parent's context
+         │  - Inherits parent's context implicitly (parent sees the result)
+         │
+         └─ Direct execution in current session
+            - Use for: small, immediate, parent-context-relevant work
+```
+
+### Anti-pattern to avoid
+
+Dispatching a HoliCode-tracked issue (epic / story / task) via the `Agent` tool with a
+HoliCode subagent type (`spec-workflow`, `task-implement`, `orchestrate-story`, etc.) running
+in the parent session. This:
+- Pollutes the parent's context with all the child's reasoning and tool output
+- Bypasses the per-issue audit trail (no dedicated workspace history)
+- Loses the autonomy benefit (the whole point of HoliCode's per-issue workspace model)
+
+### Issue creation discipline
+
+- After every `mcp__vibe_kanban__create_issue`, retrieve the `simple_id` (e.g., `VIB-98`)
+  via the response or `mcp__vibe_kanban__get_issue` and use that ID in:
+  - Commit messages: `feat(<scope>): <subject> (VIB-98)` or trailer `Refs: VIB-98`
+  - Branch names: where applicable, suffix with the simple_id
+  - Inter-session comms: parent ↔ child references via `agent-session-protocol`
+- Do not assume sequential numbering. The backend assigns simple_ids; verify each one.
+
+### Runtime autonomy obligations
+
+Skills (`agent-session-protocol`, `dev-review-loop`, `workspace-orchestrate`,
+`task-implement`, `agentic-env-lifecycle`) provide a baseline. They do not enforce the
+following — every agent in this repo must:
+
+1. **Verify before assuming** — read paths before referencing them, run `--help` before
+   guessing flags, `WebSearch` before assuming library APIs.
+2. **Sync proactively** — surface progress, blockers, surprises to the parent without being
+   asked. Use `agent-session-protocol` completion / question front-matter where applicable.
+3. **Resolve conflicts proactively** — when sharing a worktree or branch with another
+   agent, watch for divergence; resolve early; escalate scope-creeping conflicts to parent.
+4. **Research when stuck** — `WebSearch` / `WebFetch` over guessing.
+5. **Verify after change** — run `pnpm run check`, `pnpm run lint`, targeted
+   `cargo test -p <crate>`, or Playwright specs as appropriate; only declare done on green.
+
 ## Component Architecture
 ### Core Components
 #### crates/server

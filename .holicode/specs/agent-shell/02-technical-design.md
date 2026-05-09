@@ -86,7 +86,7 @@ runtime dependency). Vite builds `web/` only; Bun runs `server/` directly
 
 | Attribute | Budget | Verification |
 |---|---|---|
-| Total v0.1 SLOC (TS+TSX, excl. fixtures, generated, lockfiles) | 500–2000 | `cloc experiments/agent-shell --not-match-d='node_modules\|.sessions'` after T7 |
+| Total v0.1 SLOC (TS+TSX, excl. fixtures, generated, lockfiles) | 500–2000 (**comparison baseline, not a hard gate** — see §11) | `cloc experiments/agent-shell --not-match-d='node_modules\|.sessions'` after T7 |
 | First-token latency added by shell | ≤ 100ms over raw `claude` stdout | Manual stopwatch in T8 runbook |
 | Backend cold start | ≤ 1s | `time bun server/main.ts` until "listening" log line |
 | Dev hot-reload (per side) | ≤ 2s save→browser | Manual stopwatch in T1 acceptance |
@@ -110,7 +110,7 @@ KISS / DRY guardrail: any helper used in only one place gets inlined; any
   ```
   where `<json>` is the AG-UI event payload (without the `type` field —
   that's already in the SSE `event:` line; both are emitted for tooling
-  compatibility, see §3.3 example).
+  compatibility, see §3.4 example).
 - Heartbeat: a comment line `: ping` every 15s to keep idle proxies from
   killing the connection.
 
@@ -141,7 +141,55 @@ frontend treat thinking as a sub-part of the assistant message via a tiny
 reducer rule, saving ~80 SLOC. Promote to `ReasoningMessage*` in v0.2 when
 adding multi-CLI support (Codex emits formal reasoning events).
 
-### 3.3 Concrete SSE example (one assistant turn with one tool call)
+### 3.3 Host message id contract (one host id per assistant turn)
+
+The emitter assigns ONE AG-UI `messageId` per upstream Anthropic
+assistant message. That host id IS the upstream `message.id` from the
+`stream_event { event: message_start }` line (or the `message.id` of the
+trailing whole `assistant` line in non-partial mode). All AG-UI events
+that belong to the same assistant message share that host id:
+
+- `TextMessageStart { messageId: <host>, role: "assistant" }` — emitted
+  exactly once per host, lazily on the first relevant content block of
+  any kind.
+- `TextMessageContent { messageId: <host>, delta }` — zero or more
+  (multiple text blocks within one upstream message stream as repeated
+  `TextMessageContent` under the SAME host id; see §6.3).
+- `TextMessageEnd { messageId: <host> }` — exactly once per host, on
+  upstream `message_stop` or the trailing whole-message line.
+- `ToolCallStart { toolCallId, toolCallName, parentMessageId: <host> }` —
+  zero or more; `parentMessageId` always points back at the host so the
+  reducer can attach the tool to the right assistant bubble.
+- `ToolCallArgs / ToolCallEnd / ToolCallResult` — keyed by `toolCallId`
+  (the upstream `tool_use.id` or `tool_result.tool_use_id`); the host id
+  is implicit via the parent-resolution chain.
+- `Custom { name: "thinking", value: { messageId: <host>, delta } }` —
+  zero or more; thinking deltas attach to the host via `messageId`.
+
+#### Worked example: one host, interleaved text + tool + thinking
+
+For an upstream assistant message `msg_01` with content blocks
+`[text("I'll list the files."), tool_use(Bash, …), text(" Done."), thinking("…")]`,
+the emitter produces (host id = `msg_01`):
+
+```
+TextMessageStart    { messageId: "msg_01", role: "assistant" }
+TextMessageContent  { messageId: "msg_01", delta: "I'll list the files." }
+ToolCallStart       { toolCallId: "tc_1", toolCallName: "Bash", parentMessageId: "msg_01" }
+ToolCallArgs        { toolCallId: "tc_1", delta: "{\"command\":\"ls\"}" }
+ToolCallEnd         { toolCallId: "tc_1" }
+TextMessageContent  { messageId: "msg_01", delta: " Done." }
+Custom              { name: "thinking", value: { messageId: "msg_01", delta: "…" } }
+TextMessageEnd      { messageId: "msg_01" }
+```
+
+Note that there is exactly **one** `TextMessageStart` and **one**
+`TextMessageEnd` for the host — multiple text blocks under one upstream
+message render as a single continuous text bubble. The interleaved
+ordering on the wire (`text, tool, text, thinking`) is preserved and
+must not be reshuffled by downstream consumers — see §6.2.
+
+### 3.4 Concrete SSE example (one assistant turn with one tool call)
 
 ```
 event: RunStarted
@@ -186,22 +234,80 @@ data: {"runId":"turn-1","outcome":{"type":"success"}}
 ## 4. Stream-json → AG-UI mapping
 
 `claude --output-format=stream-json --verbose` emits JSON lines with these
-top-level `type` values (verified empirically; see VIB-98 sub-issue T2 for
-the parser's typed schema):
+top-level `type` values. Empirical authority: `experiments/agent-shell/server/agui.ts`
+(landed via VIB-100/VIB-101). The TD's earlier shape for partial-message
+streaming (a `text_delta` content block inside the `assistant` message) was
+incorrect — the actual emitter consumes `stream_event` lines that mirror
+the Anthropic API streaming events and dedups them against the trailing
+full `assistant` line by `message.id`. Amended accordingly below.
+
+### 4.1 Top-level line → AG-UI mapping
 
 | stream-json line | AG-UI emission |
 |---|---|
-| `{type:"system",subtype:"init", session_id, model, ...}` | none (ignored; logged to JSONL only) |
-| `{type:"assistant", message:{content:[{type:"text", text:"…"}], ...}}` (full message; `--include-partial-messages` off) | one `TextMessageStart` + one `TextMessageContent` (whole text as one delta) + one `TextMessageEnd` |
-| `{type:"assistant", message:{content:[{type:"text_delta", text:"…"}], ...}}` (with `--include-partial-messages`) | one `TextMessageContent` per delta; `Start`/`End` bracket the run as detected by content `index` transitions |
-| `{type:"assistant", message:{content:[{type:"thinking", thinking:"…"}], ...}}` | `Custom { name:"thinking", value:{ messageId, delta:"…" } }` |
-| `{type:"assistant", message:{content:[{type:"tool_use", id, name, input}, ...], ...}}` | `ToolCallStart` + `ToolCallArgs` (JSON.stringify(input)) + `ToolCallEnd` |
-| `{type:"user", message:{content:[{type:"tool_result", tool_use_id, content}, ...], ...}}` (tool result is **echoed back as a user message** by claude) | `ToolCallResult { toolCallId: tool_use_id, content: <string-coerced>, role: "tool" }` |
+| `{type:"system",subtype:"init"\|"status"\|..., ...}` | none (ignored; logged to JSONL only). VIB-100 observed `claude 2.1.112` emits `system { subtype:"status" }` lines that aren't in the TD — they remain log-only. |
+| `{type:"stream_event", event:{...}}` (with `--include-partial-messages`) | see §4.2 |
+| `{type:"assistant", message:{id, content:[…], …}}` (whole-message line; always arrives at the end of a partial-message turn AND as the only assistant line when `--include-partial-messages` is off) | see §4.3 |
+| `{type:"user", message:{content:[{type:"tool_result", tool_use_id, content}, ...], ...}}` (claude echoes tool_result blocks back as a synthetic user message) | one `ToolCallResult { toolCallId: tool_use_id, content: <string-coerced>, role: "tool" }` per `tool_result` block |
 | `{type:"rate_limit_event", rate_limit_info:{...}}` | none in v0.1 (logged only) |
 | `{type:"result", subtype:"success", ...}` | `RunFinished { runId, outcome: { type: "success" } }` |
-| `{type:"result", subtype:"error_max_turns"\|"error_during_execution"\|...}` | `RunError { message: <result.result string or stderr tail>, code: <subtype> }` |
+| `{type:"result", subtype:"error_max_turns"\|"error_during_execution"\|...}` OR `{type:"result", is_error:true, ...}` | `RunError { message: <result.result string or `claude_<subtype>`>, code: <subtype> }` |
+| any other / unknown `type` | log-only; no AG-UI emission |
 
-### 4.1 Parser policy
+### 4.2 Partial-message mode — `stream_event` → AG-UI
+
+When `--include-partial-messages` is set (the PoC default), claude emits
+`stream_event` lines mirroring the Anthropic Messages streaming API, then
+emits a single trailing full `assistant` line per message. The emitter
+holds per-turn state for ONE in-flight assistant message at a time and
+dedups the trailing `assistant` line by `message.id`.
+
+| `stream_event.event.type` | Required fields | Emitter behaviour |
+|---|---|---|
+| `message_start` | `message.id` (string) | Open a new in-flight assistant message keyed by `message.id`; if a previous one is still open, defensively close it first. The host AG-UI `messageId` IS `message.id` (TD §3.3). |
+| `content_block_start` (`content_block.type === "text"`) | `index` (number) | Lazily emit `TextMessageStart{ messageId: <hostId>, role: "assistant" }` if not already opened; track the text block under `index`. |
+| `content_block_start` (`content_block.type === "tool_use"`) | `index`, `content_block.id`, `content_block.name` | Lazily emit `TextMessageStart` for the host (so `parentMessageId` resolves), then emit `ToolCallStart{ toolCallId: content_block.id, toolCallName: content_block.name, parentMessageId: <hostId> }`. |
+| `content_block_start` (`content_block.type === "thinking"`) | `index` | Lazily emit `TextMessageStart` for the host. No dedicated Start event for thinking; deltas ride on `Custom`. |
+| `content_block_delta` (`delta.type === "text_delta"`) | `index`, `delta.text` | If the indexed block is an open text block, emit `TextMessageContent{ messageId: <hostId>, delta: delta.text }` (skip empty strings). |
+| `content_block_delta` (`delta.type === "input_json_delta"`) | `index`, `delta.partial_json` | If the indexed block is an open tool block, emit `ToolCallArgs{ toolCallId, delta: delta.partial_json }` (skip empty). |
+| `content_block_delta` (`delta.type === "thinking_delta"`) | `delta.thinking` | Emit `Custom{ name: "thinking", value: { messageId: <hostId>, delta: delta.thinking } }` (skip empty). |
+| `content_block_stop` (text block) | `index` | Forget the index. **Do NOT** emit `TextMessageEnd` here — text blocks share the host messageId, so multiple `[text, tool, text]` text blocks render as ONE assistant text bubble. The single `TextMessageEnd` is emitted by `message_stop` (or by the dedup path on the trailing full `assistant` line). |
+| `content_block_stop` (tool block) | `index` | Emit `ToolCallEnd{ toolCallId }`. |
+| `message_stop` | — | Force-close any tools the CLI left open (`ToolCallEnd` each); if the host was opened, emit `TextMessageEnd{ messageId: <hostId> }`; clear in-flight state. |
+
+**Empirical quirk — defensive terminator**: claude `2.1.112` does NOT
+always emit `content_block_stop` (or `message_stop`) before the trailing
+full `assistant` line for a turn. The emitter therefore treats the full
+`assistant` line as a defensive terminator AND `message_stop` as an
+idempotent close-out: whichever arrives first closes the open blocks,
+the second is a no-op.
+
+### 4.3 Whole-message mode — `assistant` line → AG-UI
+
+When `--include-partial-messages` is OFF, OR as the trailing dedup line
+in partial-message mode:
+
+- If a `message_start` already seeded an in-flight host with the same
+  `message.id`, the emitter treats the `assistant` line as a redundant
+  terminator and just calls the same close-out path as `message_stop`
+  (no re-emission of content events).
+- Otherwise, the emitter walks `message.content` in **source order** and
+  unrolls each block:
+  - `text` → lazily open the host (one `TextMessageStart{ role:"assistant" }`),
+    then `TextMessageContent{ delta: block.text }`.
+  - `thinking` → lazily open the host, then `Custom{ name:"thinking",
+    value:{ messageId:<hostId>, delta: block.thinking } }`.
+  - `tool_use` → lazily open the host, then `ToolCallStart` +
+    `ToolCallArgs{ delta: JSON.stringify(block.input) }` + `ToolCallEnd`.
+
+  After walking all blocks, if the host was opened, emit
+  `TextMessageEnd{ messageId: <hostId> }`. The "lazy open the host on the
+  first relevant block of any kind" rule is what guarantees a tool-only
+  or thinking-only assistant message still gets a bracketing
+  `TextMessageStart` / `TextMessageEnd` pair (with zero
+  `TextMessageContent` between them — see TD §6.3).
+
+### 4.4 Parser policy
 
 - The parser is **defensive**, not exhaustive. Only the fields used above are
   typed (`type`, `subtype`, `message.content`, `result`, etc.). Unknown
@@ -293,55 +399,166 @@ export function useAgentShellRuntime(opts: { sessionId: string }) {
 }
 ```
 
-### 6.2 Internal `ThreadMessage` shape
+### 6.2 Internal `ThreadMessage` shape — ordered-parts model
+
+The TD originally specified a bucket model
+(`{ text, thinking?, toolCalls, isComplete }`). T4 (VIB-102) replaced
+that with an **ordered-parts** model after CODEX peer review flagged it
+as a round-1 MAJOR finding: the backend emitter explicitly preserves
+interleaved `[text, tool, text, …]` source order on the wire (see
+`server/agui.ts` — its inline comment mandates "interleaved text/tool
+ordering is a render-layer signal and must not be reshuffled into
+text-then-tool buckets"). A bucket model discards that signal. The same
+review surfaced that `isComplete: boolean` lost terminal-status
+semantics — a `RunError` left the bubble looking "running" while the
+thread was idle, and a cancelled run mapped to `complete` instead of
+assistant-ui's `incomplete{cancelled}`. Both fixed by the per-message
+`MessageTerminalStatus` discriminator below.
+
+The empirical authority is `experiments/agent-shell/web/runtime/types.ts`,
+copied verbatim:
 
 ```ts
-type ThreadMessage =
-  | { id; role: "user"; text: string }
-  | {
-      id;
-      role: "assistant";
-      text: string;          // accumulated text deltas
-      thinking?: string;     // accumulated Custom thinking deltas
-      toolCalls: ToolCallDisplay[];
-      isComplete: boolean;
-    };
+// ─── Per-message terminal status ────────────────────────────────────────
+export type MessageTerminalStatus =
+  | { type: 'running' }
+  | { type: 'complete'; reason: 'stop' | 'unknown' }
+  | { type: 'incomplete'; reason: 'cancelled' | 'error'; error?: string };
 
-type ToolCallDisplay = {
-  toolCallId; toolCallName; argsJson: string; result?: string;
+// ─── Ordered assistant content parts ────────────────────────────────────
+export type TextPart = { type: 'text'; text: string };
+
+export type ThinkingPart = { type: 'thinking'; thinking: string };
+
+export type ToolCallPart = {
+  type: 'tool-call';
+  toolCallId: string;
+  toolCallName: string;
+  argsJson: string;
+  result?: string;
+};
+
+export type AssistantPart = TextPart | ThinkingPart | ToolCallPart;
+
+// ─── Messages ───────────────────────────────────────────────────────────
+export type UserMessage = {
+  id: string;
+  role: 'user';
+  text: string;
+};
+
+export type AssistantMessage = {
+  id: string;
+  role: 'assistant';
+  parts: AssistantPart[];
+  status: MessageTerminalStatus;
+};
+
+export type ThreadMessage = UserMessage | AssistantMessage;
+
+// ─── Top-level reducer state ────────────────────────────────────────────
+export type RuntimeState = {
+  messages: ThreadMessage[];
+  isRunning: boolean;
+  currentRunId?: string;
+  lastError?: string;
 };
 ```
 
+Key invariants:
+
+- **Source order preserved**: `parts` is appended to in the order events
+  arrive. Consecutive deltas of the same kind extend the LAST part of
+  that kind; a delta of a different kind (or a tool call) opens a new
+  part. So a wire sequence `text → tool → text → thinking` produces 4
+  parts in that order, not bucketed by kind.
+- **Per-message terminal status**: `status` flips ONLY on `RunFinished`
+  / `RunError`, never on `TextMessageEnd`. Mapped 1:1 onto assistant-ui's
+  `MessageStatus` so T5/T6 don't have to reinterpret. T5 reads
+  `status.type === 'running'` to drive streaming-thinking visibility
+  (see T5 spec, rule F).
+- **Top-level `isRunning`** is a thread-level "is a turn in progress?"
+  flag, separate from per-message status. Driven by `RunStarted` /
+  `RunFinished` / `RunError`. The composer reads it to decide whether
+  to disable the input.
+
 ### 6.3 Reducer rules (AG-UI event → state update)
 
-- `RunStarted` → set `isRunning = true`; ensure a turn id is recorded.
-- `TextMessageStart{role:"user"}` → push `{id, role:"user", text:""}`.
-- `TextMessageStart{role:"assistant"}` → push `{id, role:"assistant", text:"",
-  toolCalls:[], isComplete:false}`.
-- `TextMessageContent` → append `delta` to the matching message's `text`.
-- `TextMessageEnd` → for assistant messages, leave `isComplete=false` until
-  `RunFinished` (the assistant turn may continue with more
-  `TextMessageStart`/`ToolCall*` blocks).
-- `ToolCallStart` → push entry into the parent assistant message's
-  `toolCalls`.
-- `ToolCallArgs` → append `delta` to the matching `argsJson`.
-- `ToolCallResult` → set `result` on the matching `toolCalls` entry.
-- `Custom { name:"thinking", value:{ messageId, delta } }` → append to the
-  matching assistant message's `thinking`.
-- `RunFinished` → mark the most recent assistant message `isComplete=true`;
-  set `isRunning=false`.
-- `RunError` → as `RunFinished` plus push a system-style "error" line into a
-  toaster (or a small banner above the composer).
+`applyAgUiEvent(state, event) → state` is a pure function. The hook
+owns the React state; the reducer owns the rules. All updates are
+immutable so React's reference-equality detection sees changes correctly.
+Empirical authority: `experiments/agent-shell/web/runtime/reducer.ts`.
+
+| Event | Rule |
+|---|---|
+| `RunStarted{runId:'session-init'}` | **Carve-out**: record `currentRunId` for diagnostics, but DO NOT flip `isRunning` and DO NOT clear `lastError`. The backend emits this synthetic init event as the FIRST replay event on every new SSE connection (TD §3.2 + STORY-01 Scenario 4); without the carve-out the composer would land disabled on every page load. |
+| `RunStarted` (real `turn-*` runId) | Set `isRunning = true`, record `currentRunId`, clear stale `lastError`. |
+| `RunFinished{success}` | Set the most-recent still-running assistant message's `status = { type: 'complete', reason: 'stop' }`; clear `isRunning` + `currentRunId`. |
+| `RunFinished{cancelled}` | Set `status = { type: 'incomplete', reason: 'cancelled' }`; clear `isRunning` + `currentRunId`. |
+| `RunError` | Set `status = { type: 'incomplete', reason: 'error', error: <msg> }`; set top-level `lastError`; clear `isRunning` + `currentRunId`. |
+| `TextMessageStart{role:'user'}` | Push `{id, role:'user', text:''}`. Idempotent — duplicate Start events for the same id are a no-op (handles SSE replay). |
+| `TextMessageStart{role:'assistant'}` | Push `{id, role:'assistant', parts:[], status:{type:'running'}}`. Idempotent. |
+| `TextMessageContent` | For user messages, append `delta` to the bare `text` field. For assistant messages, append `delta` to the LAST text part of `parts`, or push a new text part if the last part isn't text. |
+| `TextMessageEnd` | **No-op**. Close is idempotent and the turn-finished signal is `RunFinished` — see Rule C below. |
+| `ToolCallStart` | Push a fresh `tool-call` part onto the parent assistant message identified by `parentMessageId`. If the parent is missing, lazy-create an empty assistant message keyed by `parentMessageId` (defensive against any ordering bug in the emitter). |
+| `ToolCallArgs` | Append `delta` to the matching tool's `argsJson`. |
+| `ToolCallEnd` | **No-op**. Args are already accumulated; the close marks "no more deltas" but doesn't change renderable state. |
+| `ToolCallResult` | Set `result` on the matching tool part. |
+| `Custom { name: 'thinking', value: { messageId, delta } }` | Append `delta` to the LAST thinking part of the assistant message identified by `value.messageId`, creating a new thinking part if the last part isn't thinking. Lazy-create an empty assistant message if missing. |
+| `Custom { name: 'run_cancelled' }` | No state change — the following `RunFinished{cancelled}` does the work. |
+| `Custom { name: 'backend_reloaded' }` (or any other `Custom` name) | No state change in v0.1; T5/T6 may surface a banner. |
+
+#### Rule C — empty `TextMessage` envelopes are valid
+
+Tool-only or thinking-only assistant messages still emit
+`TextMessageStart` + `TextMessageEnd` with **zero** `TextMessageContent`
+between them (the emitter opens the host lazily on the first relevant
+content block of any kind — text, tool, or thinking — so that
+`ToolCallStart.parentMessageId` always resolves to an already-emitted
+assistant message; see §3.3 + §4.2).
+
+The reducer MUST keep the assistant message visible in this case. Do
+NOT conflate "rendered text === ''" with "drop the message" — the
+ordered `parts[]` may be `[tool-call(...)]` or `[thinking(...)]` only,
+and that is the renderable state. Likewise, `TextMessageEnd` does not
+flip per-message status; status stays `{ type: 'running' }` until
+`RunFinished` / `RunError` arrives, because an assistant turn may
+continue with more `TextMessageStart` / `ToolCall*` blocks.
+
+#### Carve-out — private `__clearLastError` reducer action
+
+The reducer also accepts one non-AG-UI action:
+
+```ts
+export type ReducerAction = AgUiEvent | { type: '__clearLastError' };
+```
+
+`__clearLastError` is dispatched by the hook's 5-second cleanup timer
+to drop a stale `RunError` banner without escaping into a separate
+React `useState`. Keeping it as a reducer action preserves
+`applyAgUiEvent`'s pure-functional shape — `lastError` lives on the
+reducer state and is only mutated through the reducer.
 
 ### 6.4 `convertMessage`: ThreadMessage → ThreadMessageLike
 
-User → trivial text part. Assistant → `[ {type:"text", text}, ...toolCalls
-mapped to {type:"tool-call", toolCallId, toolName, args, result} parts,
-optionally a {type:"data-thinking", data:{thinking}} custom part rendered
-by `<ToolCard/>` and a `<ThinkingDetails/>` sibling]`.
+The reducer's `parts` array is mapped to assistant-ui content parts in
+the **same order**. Each `AssistantPart` translates 1:1:
 
-The custom `data-thinking` part type follows assistant-ui's documented
-`data-*` prefix convention for app-level custom message parts (verified via
+- `TextPart { type: 'text', text }` → built-in `{ type: 'text', text }`.
+- `ThinkingPart { type: 'thinking', thinking }` → custom
+  `{ type: 'data-thinking', data: { thinking } }`, rendered by
+  `<ThinkingDetails/>` (T5).
+- `ToolCallPart { type: 'tool-call', … }` → custom
+  `{ type: 'data-tool-call', data: { toolCallId, toolCallName, argsJson, result } }`,
+  rendered by `<ToolCard/>` (T5).
+
+User messages map to a single `{ type: 'text', text }` part.
+
+The per-message terminal `status` is mapped 1:1 onto assistant-ui's
+`MessageStatus` so the composer can render an "(interrupted)" or
+"(error)" affordance from the same code path. The custom `data-*`
+prefix follows assistant-ui's documented convention for app-level
+custom message parts (verified via
 https://www.assistant-ui.com/docs/runtimes/custom/external-store).
 
 ### 6.5 Why not message branching / setMessages in v0.1
@@ -406,11 +623,11 @@ deletes by hand. `.sessions/` is gitignored.
 | Risk | Mitigation |
 |---|---|
 | Bun is not installed on the dev host (verified absent on this machine) | T1 documents Bun install (`curl -fsSL https://bun.sh/install \| bash`) and pins a minimum Bun version in `package.json`'s `engines` |
-| Claude stream-json schema drifts between minor versions | Defensive parser (§4.1) + the JSONL log captures untyped raw lines, so a schema bump becomes a parser-only change |
+| Claude stream-json schema drifts between minor versions | Defensive parser (§4.4) + the JSONL log captures untyped raw lines, so a schema bump becomes a parser-only change |
 | Hono `streamSSE` may buffer behind a proxy — but v0.1 is localhost only | None needed; documented in T8 runbook ("don't put behind nginx until v0.2") |
 | `--include-partial-messages` produces high event volume; Bun WS/SSE buffer pressure | If a 1-min run triggers backpressure, T6 adds a per-message coalesce: rAF-batched `TextMessageContent` deltas (≤16ms wall-clock window). Optional in v0.1; mandatory if observed |
 | `--session-id` conflict with claude's session-persistence dir | Use `--no-session-persistence` to avoid polluting `~/.claude/sessions`; v0.1 owns its JSONL log entirely |
-| `cloc` says we overshot 2000 SLOC | Pre-merge gate in T7 acceptance: report `cloc` figure; if > 2000, file a follow-up to simplify before T8 lands |
+| `cloc` overshoots the 2000 baseline | **Posture relaxed (VIB-107 H)**: report the figure in T8's side-by-side runbook for comparison vs. VK; do not fail the build. Investigate optimisations only if quality issues correlate with the overshoot. |
 
 ---
 
@@ -432,6 +649,16 @@ deletes by hand. `.sessions/` is gitignored.
   interrupt}` + assistant-ui interrupt UI.
 - **TD-FOLLOWUP-8**: SQLite session store (resume-by-id across restarts).
 - **TD-FOLLOWUP-9**: Worktree spawn (mirror VK's worktree manager).
+- **TD-FOLLOWUP-10**: Tool-call detail pane / drawer for inspecting full
+  args/output of any tool call (similar to VK's separate pane).
+  User-deferred to v0.2 (2026-05-09): "I'd like to look into tool calls
+  somehow, similar to VK's separate pane for tool-call details — but
+  not necessary for now."
+- **TD-FOLLOWUP-11**: Extract `useStreamingDisclosure(isRunning)` hook
+  if streaming-collapsible UX recurs (e.g., tool-card auto-expand while
+  running). The render-time guarded-`setState` pattern in
+  `web/components/ThinkingDetails.tsx` is the canonical reference; see
+  T5 spec § Gotchas.
 
 Each gets its own VK issue when v0.2 planning starts; not created now.
 
@@ -442,7 +669,15 @@ Each gets its own VK issue when v0.2 planning starts; not created now.
 The following must all be green before VIB-98 closes:
 
 1. T1–T8 acceptance criteria met (per task specs).
-2. `cloc` figure recorded in T8 runbook within 500–2000 range.
+2. `cloc` figure **recorded** (not gated) in T8's side-by-side runbook.
+   The 500–2000 figure is a **comparison baseline** vs. VK, not a hard
+   gate (VIB-107 H). User stance: "I wouldn't be too obsessed about
+   [LOC]. The line-of-code constraint was for comparison with the
+   reference implementation. Even if it ends up larger, we can compare
+   and see whether it's of any value or anything that can be optimized.
+   Don't obsessively minimize at the cost of code quality or feature
+   quality." If the figure overshoots, note it in the runbook and use
+   it as a prompt for an optimisation discussion — not a build failure.
 3. T7 Playwright spec passes against the committed fixture.
 4. T8 runbook walkthrough produces a "useful enough" subjective rating
    from the user.

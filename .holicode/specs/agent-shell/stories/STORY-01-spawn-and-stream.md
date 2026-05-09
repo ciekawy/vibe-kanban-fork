@@ -56,6 +56,17 @@ channel remains open and idle until the first user message is sent.
 `RunFinished` if the last turn already completed), and prior turn deltas are
 **not** re-emitted. (Replay is deferred to v0.2.)
 
+**Known gap (VIB-107 finding G; tracked as VIB-108)**: post-turn SSE reconnect currently replays only the last
+`RunStarted` with no terminal event, so the reducer's session-init
+carve-out (which only matches `runId === "session-init"`) leaves the
+reducer in `isRunning = true` until the next turn starts. The chosen
+fix is **(a) backend replays the matching terminal event** — keeps the
+contract clean for any client and avoids the alternative of broadening
+client-side stale-`RunStarted` detection (option (b) was considered and
+rejected for putting timing logic into the reducer). Implementation is
+deferred to that separate sub-issue; STORY-01's behaviour above is the
+intended post-fix contract.
+
 ### Scenario 6: Idle timeout cleans up
 **GIVEN** session `A` exists and the SSE stream has been disconnected for
 ≥ 15 minutes with no further `POST /messages`

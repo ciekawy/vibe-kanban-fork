@@ -1,87 +1,57 @@
-// T4 placeholder App. Wires `useAgentShellRuntime` into
-// `<AssistantRuntimeProvider>` and renders a debug view that satisfies T4
-// acceptance criteria #3 and #4:
-//   • Logs `state.messages` to DevTools as SSE events arrive.
-//   • Exposes a "Send 'hi'" button that triggers `runtime.thread.append`
-//     so a turn can be observed end-to-end.
+// T5 App shell: header strip + <MessageList/> + composer placeholder.
+// T6 (VIB-104) replaces the placeholder with the real composer.
 //
-// T5 will replace `<DebugView/>` with a real `<Thread/>`. T6 will add the
-// composer.
+// A "Send 'hi'" debug button is retained so T5 can be exercised in a
+// browser without T6 — once T6 lands, the button moves out of the shell.
 
-import { useEffect } from 'react';
 import { useAssistantRuntime } from '@assistant-ui/react';
 import {
   AssistantRuntimeProvider,
   useAgentShellRuntime,
 } from './runtime/useAgentShellRuntime.ts';
-import type { RuntimeState } from './runtime/types.ts';
+import { MessageList } from './components/MessageList';
 
 export function App() {
   const { runtime, sessionId, state, sseError } = useAgentShellRuntime();
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <DebugView sessionId={sessionId} state={state} sseError={sseError} />
+      <main className="shell">
+        <header className="shell-header">
+          <h1 className="shell-title">agent-shell</h1>
+          <div className="shell-session">
+            session: <code>{sessionId ?? '(creating…)'}</code>
+            {state.isRunning && <span className="shell-running">running</span>}
+          </div>
+        </header>
+        {(sseError || state.lastError) && (
+          <div className="shell-banner">
+            {state.lastError && <div className="err">RunError: {state.lastError}</div>}
+            {sseError && <div className="err">SSE: {sseError}</div>}
+          </div>
+        )}
+        <MessageList />
+        <ComposerPlaceholder sessionId={sessionId} />
+      </main>
     </AssistantRuntimeProvider>
   );
 }
 
-interface DebugViewProps {
-  sessionId: string | undefined;
-  state: RuntimeState;
-  sseError: string | undefined;
-}
-
-function DebugView({ sessionId, state, sseError }: DebugViewProps) {
+function ComposerPlaceholder({ sessionId }: { sessionId: string | undefined }) {
+  // T6 replaces this with the real composer. For now: a debug send button
+  // so T5 can be smoke-tested independently.
   const runtime = useAssistantRuntime();
-
-  // T4 acceptance #3 — log state.messages so DevTools shows the reducer
-  // updating as events arrive. T5 replaces this with rendered messages.
-  useEffect(() => {
-    console.log('[agent-shell] state.messages', state.messages);
-  }, [state.messages]);
-
   const sendHi = () => {
     runtime.thread.append({
       role: 'user',
       content: [{ type: 'text', text: 'hi' }],
     });
   };
-
   return (
-    <main className="shell">
-      <h1>agent-shell — T4 runtime debug</h1>
-      <p className="tag">
-        T5 will replace this view with the real assistant-ui Thread.
-      </p>
-      <section className="card">
-        <h2>Session</h2>
-        <p>
-          id: <code>{sessionId ?? '(creating…)'}</code>
-        </p>
-        <p>
-          isRunning: <code>{String(state.isRunning)}</code>
-        </p>
-        {state.lastError && (
-          <p className="err">RunError: {state.lastError}</p>
-        )}
-        {sseError && <p className="err">SSE: {sseError}</p>}
-      </section>
-      <section className="card">
-        <h2>Debug</h2>
-        <button type="button" onClick={sendHi} disabled={!sessionId}>
-          Send "hi"
-        </button>
-        <p>
-          Open DevTools → Console to see <code>state.messages</code> as
-          events arrive.
-        </p>
-      </section>
-      <section className="card">
-        <h2>Messages ({state.messages.length})</h2>
-        <pre style={{ maxHeight: 320, overflow: 'auto' }}>
-          {JSON.stringify(state.messages, null, 2)}
-        </pre>
-      </section>
-    </main>
+    <div className="composer composer-placeholder">
+      <span>composer (T6)</span>
+      <button type="button" onClick={sendHi} disabled={!sessionId}>
+        debug: send "hi"
+      </button>
+    </div>
   );
 }

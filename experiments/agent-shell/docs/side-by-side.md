@@ -58,6 +58,12 @@ bun run dev
 
 Open <http://localhost:5180>.
 
+> **Coder / remote workspaces**: if the browser is not on the same machine
+> as the dev server (e.g. running inside a Coder workspace and accessed
+> via Coder's URL mapping), start dev with
+> `AGENT_SHELL_HOST=0.0.0.0 bun run dev` so both Bun and Vite bind on all
+> interfaces and Vite accepts the proxied hostname.
+
 `VITE_AGENT_SHELL_CWD` is one of three ways to provide the cwd; the page
 also honors `?cwd=<absolute>` in the URL and an in-banner input that
 persists to `localStorage` on first submit. See README §Choosing a

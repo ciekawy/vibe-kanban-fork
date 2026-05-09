@@ -108,6 +108,7 @@ the error.
 |---|---|---|
 | `AGENT_SHELL_BACKEND_PORT` | `5181` | Hono listen port |
 | `AGENT_SHELL_FRONTEND_PORT` | `5180` | Vite dev port |
+| `AGENT_SHELL_HOST` | `localhost` | Bind address for Bun and Vite. Set to `0.0.0.0` for remote/proxied access (e.g. Coder workspace URL mapping); when this var is set, Vite also relaxes its Host-header validation (`allowedHosts: true`) so proxied hostnames work. When unset, Vite keeps its default Host validation (DNS-rebinding protection for local dev). |
 | `AGENT_SHELL_SESSION_DIR` | `<repo>/.sessions` | JSONL log directory |
 | `CLAUDE_BIN` | `claude` | Path to the Claude Code binary |
 | `CLAUDE_MODEL` | _(unset → CLI default)_ | Model id passed via `--model` |

@@ -12,6 +12,9 @@ export const env = {
   get frontendPort(): number {
     return Number(process.env.AGENT_SHELL_FRONTEND_PORT ?? 5180);
   },
+  get host(): string {
+    return process.env.AGENT_SHELL_HOST ?? 'localhost';
+  },
   get sessionDir(): string {
     return (
       process.env.AGENT_SHELL_SESSION_DIR ?? resolve(repoRoot, '.sessions')

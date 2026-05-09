@@ -33,12 +33,26 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
   // POST /api/sessions/:id/cancel only stops the in-flight run — it leaves
   // the slot occupied, so a follow-up POST /api/sessions would 409 and the
   // hook would adopt the same id (no recovery). DELETE is the correct path.
+  //
+  // VIB-118 — clear the URL path BEFORE remount so the fresh mount's URL
+  // probe returns undefined (otherwise the just-deleted id would 404 on
+  // restore and the create-effect would still run, but with a transient
+  // sseError flash on the 404 path). `replaceState` keeps the back button
+  // sane; we preserve `?cwd=` so the cwd-resolution chain still applies.
   const handleNewSession = useCallback(async () => {
     if (sessionId) {
       try {
         await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' });
       } catch {
         /* best-effort; remount proceeds regardless */
+      }
+    }
+    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+      try {
+        const target = `/${window.location.search}${window.location.hash}`;
+        window.history.replaceState(null, '', target);
+      } catch {
+        /* ignore — best-effort URL cleanup */
       }
     }
     onNewSession();

@@ -59,6 +59,13 @@ export interface UseAgentShellRuntimeOpts {
   // unset the hook resolves cwd from URL → localStorage → env, falling
   // back to `cwdMissing: true` if none of those are present.
   cwd?: string;
+  // VIB-118: hint to restore an existing session by id (e.g. parsed from
+  // `/sessions/<id>` URL path by the App). The hook GETs the session
+  // first; on 200 it attaches without POSTing (avoids the StrictMode
+  // 409 noise from VIB-109). On 404 it clears the URL and falls through
+  // to the normal creation flow. When unset the hook reads the URL path
+  // itself at mount time so callers don't have to opt in.
+  initialSessionId?: string;
 }
 
 export interface UseAgentShellRuntimeResult {
@@ -82,6 +89,51 @@ export interface UseAgentShellRuntimeResult {
 }
 
 const CWD_STORAGE_KEY = 'agent-shell.cwd';
+
+// VIB-118 — match a UUID in `/sessions/<uuid>` (with or without a trailing
+// slash). Anything else (numeric, malformed, deeper path) is treated as a
+// non-restore URL and the creation flow proceeds normally.
+const SESSION_PATH_RE =
+  /^\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+
+function readInitialSessionIdFromUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const m = SESSION_PATH_RE.exec(window.location.pathname);
+  return m ? m[1] : undefined;
+}
+
+// `history.replaceState` (NOT `pushState`) — we don't want every newly-
+// created session to add a back-button stop. The previous URL was either
+// `/` (no-session landing) or another `/sessions/<id>` (after a restore +
+// "New session"); in both cases overwriting is the right behavior.
+function setSessionUrlPath(id: string): void {
+  if (typeof window === 'undefined') return;
+  const targetPath = `/sessions/${id}`;
+  if (window.location.pathname === targetPath) return;
+  // Round-1 review fix: preserve `?cwd=...` and the hash across the path
+  // rewrite the same way `clearSessionUrlPath` does, otherwise a session
+  // created from `/?cwd=/repo` would drop the cwd parameter the next time
+  // "New session" remounted the hook (cwd resolution chain breaks).
+  const target = `${targetPath}${window.location.search}${window.location.hash}`;
+  try {
+    window.history.replaceState(null, '', target);
+  } catch {
+    /* ignore — restoring/updating the URL is best-effort */
+  }
+}
+
+function clearSessionUrlPath(): void {
+  if (typeof window === 'undefined') return;
+  if (window.location.pathname === '/') return;
+  // Preserve the query string + hash so `?cwd=...` survives a stale-id
+  // bounce (the cwd resolution chain can still pick it up post-fallback).
+  const target = `/${window.location.search}${window.location.hash}`;
+  try {
+    window.history.replaceState(null, '', target);
+  } catch {
+    /* ignore */
+  }
+}
 
 // Resolve the initial cwd from URL → localStorage → env at mount time.
 // Splitting URL/localStorage/env into separate try blocks keeps a single
@@ -133,20 +185,108 @@ export function useAgentShellRuntime(
   }, []);
 
   const [state, dispatch] = useReducer(applyAgUiEvent, initialState);
-  // `createdSessionId` is only set when we POST /api/sessions ourselves.
-  // The hook's actual `sessionId` is derived: caller-supplied wins, else
-  // the one we created. This avoids a redundant setState-from-prop pattern
-  // that the React-hooks lint rule (correctly) flags.
+  // `createdSessionId` is only set when we POST /api/sessions ourselves OR
+  // when we successfully restore an existing one via GET /api/sessions/:id
+  // (VIB-118). The hook's actual `sessionId` is derived: caller-supplied
+  // wins, else the one we created/restored. This avoids a redundant
+  // setState-from-prop pattern that the React-hooks lint rule (correctly)
+  // flags.
   const [createdSessionId, setCreatedSessionId] = useState<string | undefined>();
   const sessionId = propSessionId ?? createdSessionId;
   const [sseError, setSseError] = useState<string | undefined>();
 
+  // VIB-118 — read the URL once at mount. `opts.initialSessionId` (caller
+  // prop) wins for testability. If neither is present, restore is skipped.
+  const [initialSessionId] = useState<string | undefined>(
+    () => opts.initialSessionId ?? readInitialSessionIdFromUrl(),
+  );
+  // Two-state machine guarding the create-effect: while the restore probe
+  // is in flight we MUST NOT POST /api/sessions (would trip the
+  // StrictMode-409 noise from VIB-109 even if the restore succeeds, and
+  // would race the GET on a fresh-mount-with-stale-URL). The initializer
+  // collapses every "no restore needed" branch (no URL id, or caller
+  // provided `propSessionId`) into `'done'` so the restore-effect doesn't
+  // need to call `setState` synchronously in its body — that pattern is
+  // flagged by `react-hooks/set-state-in-effect`.
+  type RestorePhase = 'restoring' | 'done';
+  const [restorePhase, setRestorePhase] = useState<RestorePhase>(() => {
+    if (opts.sessionId) return 'done';
+    const id = opts.initialSessionId ?? readInitialSessionIdFromUrl();
+    return id ? 'restoring' : 'done';
+  });
+
   // `cwd` is only required when we need to create a session ourselves.
-  // The App renders an in-banner input when this flips true (VIB-111).
-  const cwdMissing = !propSessionId && !createdSessionId && !cwd;
+  // The App renders an in-banner input when this flips true (VIB-111). We
+  // gate on `restorePhase === 'done'` so the banner doesn't flash for the
+  // brief window between mount and restore-probe completion.
+  const cwdMissing =
+    !propSessionId &&
+    !createdSessionId &&
+    restorePhase === 'done' &&
+    !cwd;
+
+  // ─── Step 0 (VIB-118): restore on mount when URL carries a session id.
+  // GET wins over POST: if the server still has the session we attach
+  // without re-creating; on 404 we clear the URL and fall through to the
+  // normal cwd-resolution → POST path. Caller-supplied `propSessionId`
+  // skips this entirely (the caller already authoritatively knows).
+  useEffect(() => {
+    if (restorePhase !== 'restoring') return;
+    // The lazy-init for `restorePhase` already short-circuits these to
+    // `'done'`; the guards here are belt-and-braces in case a future
+    // change wires `restorePhase` to flip back to `'restoring'`.
+    if (propSessionId) return;
+    if (!initialSessionId) return;
+    let aborted = false;
+    void (async () => {
+      // Round-1 review fix (BLOCKER → MAJOR): differentiate 404 from
+      // transient failures. Conflating them silently replaces the
+      // recoverable session with a fresh one during a temporary backend
+      // outage — looks like data loss to the user. Only 404 is a stale
+      // id; 5xx / 401 / network errors keep the URL + surface an error
+      // so the user can reload to retry.
+      try {
+        const res = await fetch(`/api/sessions/${initialSessionId}`);
+        if (aborted) return;
+        if (res.ok) {
+          setCreatedSessionId(initialSessionId);
+          setSseError(undefined);
+          setRestorePhase('done');
+          return;
+        }
+        if (res.status === 404) {
+          // Session is gone — clear the URL so the create-effect runs
+          // on `/` (and a reload doesn't re-probe a known-bad id),
+          // then fall through.
+          clearSessionUrlPath();
+          setRestorePhase('done');
+          return;
+        }
+        // Transient/non-404 (5xx, 401, etc.) — KEEP the URL so the
+        // user's reload retries the same id; surface the error via
+        // `sseError` so the composer banner is informative. We
+        // intentionally do NOT advance to `'done'`: that would let the
+        // create-effect run and overwrite the (recoverable) session
+        // the user was trying to restore.
+        setSseError(
+          `session_restore_failed: HTTP ${res.status} (reload to retry)`,
+        );
+      } catch (err) {
+        if (aborted) return;
+        // Same rationale as the non-404 branch — keep URL, surface
+        // error, stay in `'restoring'` so a reload retries.
+        const msg = err instanceof Error ? err.message : String(err);
+        setSseError(`session_restore_failed: ${msg} (reload to retry)`);
+      }
+    })();
+    return () => {
+      aborted = true;
+    };
+  }, [restorePhase, initialSessionId, propSessionId]);
 
   // ─── Step 1: ensure a session exists on mount. ──────────────────────
   useEffect(() => {
+    if (restorePhase !== 'done') return;
     if (propSessionId) return;
     if (createdSessionId) return;
     if (!cwd) return;
@@ -163,6 +303,10 @@ export function useAgentShellRuntime(
           const body = (await res.json()) as { session_id: string };
           setCreatedSessionId(body.session_id);
           setSseError(undefined);
+          // VIB-118: encode the new session id in the URL so reload
+          // restores it instead of creating a fresh one. `replaceState`
+          // (NOT push) keeps the back button sane.
+          setSessionUrlPath(body.session_id);
           return;
         }
         if (res.status === 409) {
@@ -171,6 +315,11 @@ export function useAgentShellRuntime(
           const body = (await res.json()) as { session_id?: string };
           if (body.session_id) {
             setCreatedSessionId(body.session_id);
+            // Reflect the adopted id in the URL — same rationale as the
+            // 201 path. Strict-mode-409 paths land here on the second
+            // run; the first run already set it, but re-asserting is a
+            // no-op when paths match.
+            setSessionUrlPath(body.session_id);
             return;
           }
         }
@@ -203,7 +352,7 @@ export function useAgentShellRuntime(
     return () => {
       aborted = true;
     };
-  }, [propSessionId, createdSessionId, cwd]);
+  }, [restorePhase, propSessionId, createdSessionId, cwd]);
 
   // ─── Step 2: SSE channel + reducer dispatch with reconnect/backoff. ──
   useEffect(() => {

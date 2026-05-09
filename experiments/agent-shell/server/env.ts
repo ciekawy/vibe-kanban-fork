@@ -26,6 +26,16 @@ export const env = {
   get mockFixture(): string | undefined {
     return process.env.AGENT_SHELL_MOCK_FIXTURE;
   },
+  // Per-line replay delay for `spawnFromFixture` (T7). Default `0` keeps the
+  // fast single-chunk path so existing unit tests stay sub-millisecond; a
+  // positive value paces the fixture line-by-line so the cancel-during-run
+  // E2E variant has a real mid-stream window to issue `POST /cancel`.
+  get mockDelayMs(): number {
+    const raw = process.env.AGENT_SHELL_MOCK_DELAY_MS;
+    if (raw === undefined || raw === '') return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  },
   get version(): string {
     return pkg.version as string;
   },

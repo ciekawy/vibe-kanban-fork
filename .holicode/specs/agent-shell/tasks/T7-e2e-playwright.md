@@ -109,6 +109,34 @@ bun run test:e2e
   fall back to `pnpm exec playwright test` — Bun is the runtime for the
   app under test, but Playwright itself can be invoked via either.
 
+### Fixture pacing knob (`AGENT_SHELL_MOCK_DELAY_MS`)
+
+`spawnFromFixture` takes an env-controlled per-line delay so an E2E test
+can reliably issue `POST /cancel` mid-stream:
+
+| `AGENT_SHELL_MOCK_DELAY_MS` | Behaviour |
+|---|---|
+| unset / `0` | Whole fixture emitted as one chunk (fast path; preserves the existing unit-test contract). |
+| > `0` | Each line emitted with `delayMs` ms between, **and** `cancel()` aborts the active sleep so the playback halts immediately. |
+
+The Playwright config sets `200` for the success webServer (17-line fixture × 200ms ≈ 3.4 s run — under the 5 s acceptance budget while leaving ~3 s of real cancel window). The error webServer leaves it at the default `0` (turn-error fixture finishes immediately so the recovery flow can start).
+
+### Test isolation against single-session backend
+
+The agent-shell backend keeps a single in-memory session; if a prior test left one alive, the next test's runtime POST returns 409 and adopts the existing id, replaying its `lastRunStarted` and flipping `isRunning=true` on mount. Each spec uses a `test.beforeEach` (`test/e2e/_helpers.ts → cleanBackend`) to DELETE any active session before navigating to `/`.
+
+### Two webServers to cover both success and error paths
+
+Playwright runs two `bun run dev` instances in parallel on disjoint port pairs (`5180/5181` for the success fixture, `5280/5281` for the error fixture). `mock-success` project covers `basic-turn` + `cancel`; `mock-error` covers `recovery` (which drives a turn that ends in `result.subtype: "error_during_execution"` so `App.tsx` shows the inline error and the New-session flow can be exercised end-to-end).
+
+### Real-vs-optimistic assistant-bubble selector
+
+`useExternalStoreRuntime` inserts an empty `__optimistic__…` placeholder assistant message whenever `isRunning && lastMsg.role !== 'assistant'`. The cancel test specifically asserts on the **real** assistant bubble (selector excludes `data-message-id^="__optimistic"`) so the run is genuinely cancelled mid-content rather than mid-init (where `setLastRunningAssistantStatus` would be a no-op and the `(cancelled)` annotation would never render).
+
+### React.StrictMode 409 noise
+
+Dev-mode `StrictMode` double-runs effects, so the runtime POSTs `/api/sessions` twice; the second POST gets 409 and the runtime adopts the existing id. The browser still logs the 409 to the console, which is expected dev-mode noise. The strict no-console-errors gate filters this exact pattern via `_helpers.ts → isExpected409Noise`.
+
 ## Out of Scope (T8)
 
 - The side-by-side comparison runbook (T8).

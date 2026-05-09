@@ -9,7 +9,9 @@
     "dev:server": "bun --hot run server/main.ts",
     "dev:backend": "bun --hot run server/main.ts",
     "dev:web": "vite",
-    "test": "bun test",
+    "test": "bun test test/*.test.ts",
+    "pretest:e2e": "playwright install chromium",
+    "test:e2e": "playwright test",
     "build:web": "vite build",
     "preview:web": "vite preview",
     "check": "bun run check:server && bun run check:web",
@@ -26,6 +28,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.59.1",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",

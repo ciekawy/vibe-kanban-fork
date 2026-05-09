@@ -130,27 +130,107 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
 }
 
 function spawnFromFixture(path: string): SpawnHandle {
+  // Two replay modes (T7):
+  //   delayMs === 0 → emit the whole fixture as a single chunk (fast path
+  //                   for unit tests that don't care about pacing).
+  //   delayMs >  0 → emit one fixture line per `delayMs` so an E2E test can
+  //                   issue `POST /cancel` mid-stream and the cancel branch
+  //                   actually interrupts playback (carry-forward from
+  //                   VIB-104).
+  // `cancel()` must abort an in-flight pacing delay AND close the readable
+  // stream so the route's `for await (const chunk of stdout)` loop unblocks.
+  const delayMs = env.mockDelayMs;
+  let cancelled = false;
+  let cancelSleep: (() => void) | undefined;
+  let exitedResolve!: (val: { code: number; signal?: NodeJS.Signals | null }) => void;
+  const exited = new Promise<{ code: number; signal?: NodeJS.Signals | null }>(
+    (r) => {
+      exitedResolve = r;
+    },
+  );
+
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
-        const buf = await Bun.file(path).arrayBuffer();
-        controller.enqueue(new Uint8Array(buf));
+        const text = await Bun.file(path).text();
+        if (delayMs <= 0) {
+          if (text.length > 0) {
+            controller.enqueue(new TextEncoder().encode(text));
+          }
+          controller.close();
+          return;
+        }
+        const enc = new TextEncoder();
+        for (const line of splitLinesPreservingNewlines(text)) {
+          if (cancelled) break;
+          try {
+            controller.enqueue(enc.encode(line));
+          } catch {
+            // Controller already closed (cancel() raced ahead) — stop
+            // emitting. The final close below is a no-op in that case.
+            break;
+          }
+          if (cancelled) break;
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(() => {
+              cancelSleep = undefined;
+              resolve();
+            }, delayMs);
+            cancelSleep = () => {
+              clearTimeout(t);
+              cancelSleep = undefined;
+              resolve();
+            };
+          });
+        }
+        try {
+          controller.close();
+        } catch {
+          /* already closed by cancel() */
+        }
       } catch (err) {
-        controller.error(err);
-        return;
+        try {
+          controller.error(err);
+        } catch {
+          /* already closed by cancel() */
+        }
+      } finally {
+        exitedResolve({ code: 0, signal: null });
       }
-      controller.close();
     },
   });
   return {
     stdout: streamReader(stream),
-    exited: Promise.resolve({ code: 0, signal: null }),
+    exited,
     stderrTail: () => '',
     async cancel() {
-      // Replay can't be cancelled; it ends with the controller.close().
+      if (cancelled) return;
+      cancelled = true;
+      cancelSleep?.();
+      // The `start` body's `controller.enqueue` / `controller.close` are
+      // wrapped in try/catch, so closing here is safe even if a write is
+      // pending in the same microtask.
     },
     dispose() {},
   };
+}
+
+// Splits the fixture text into individual lines, each retaining its
+// trailing `\n` (or empty trailing fragment if the file ends with `\n`).
+// We preserve newlines so the line buffer in `parser.ts` sees the same
+// byte sequence claude would emit.
+function splitLinesPreservingNewlines(text: string): string[] {
+  if (text.length === 0) return [];
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 0x0a) {
+      out.push(text.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  if (start < text.length) out.push(text.slice(start));
+  return out;
 }
 
 interface StderrTail {

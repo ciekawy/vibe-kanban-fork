@@ -33,14 +33,24 @@ const ERROR_BACKEND_PORT = 5281 + PORT_OFFSET;
 const REAL_FRONTEND_PORT = 5380 + PORT_OFFSET;
 const REAL_BACKEND_PORT = 5381 + PORT_OFFSET;
 
-const reuseExistingServer = !process.env.CI;
+// VIB-120: mock-fixture webServers ALWAYS spawn fresh — never reuse an
+// existing server, even outside CI. Reuse was unsafe because a stale
+// `bun run dev` started without `AGENT_SHELL_MOCK_FIXTURE` would silently
+// pass Playwright's URL probe; mock-mode tests would then run against a
+// real-Claude-capable backend and either hang or fail with confusing
+// selector misses. Playwright's `webServer` env only applies to a server
+// that *Playwright* spawns, not to one it inherits — so the safest fix
+// is to never inherit. The real-Claude smoke server can still reuse
+// (env-stable, expensive cold-start). See VIB-125 for the parallel
+// port-hijack DX docs.
+const reuseRealServer = !process.env.CI;
 
 const RUN_REAL = !!process.env.AGENT_SHELL_E2E_REAL_CLAUDE;
 
 const successServer = {
   command: 'bun run dev',
   url: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
-  reuseExistingServer,
+  reuseExistingServer: false,
   timeout: 60_000,
   env: {
     AGENT_SHELL_FRONTEND_PORT: String(SUCCESS_FRONTEND_PORT),
@@ -59,7 +69,7 @@ const successServer = {
 const errorServer = {
   command: 'bun run dev',
   url: `http://localhost:${ERROR_FRONTEND_PORT}`,
-  reuseExistingServer,
+  reuseExistingServer: false,
   timeout: 60_000,
   env: {
     AGENT_SHELL_FRONTEND_PORT: String(ERROR_FRONTEND_PORT),
@@ -78,11 +88,14 @@ const errorServer = {
 // VIB-112: real-Claude smoke. No `AGENT_SHELL_MOCK_FIXTURE` so the spawn
 // falls through to `spawnRealClaude`. `VITE_AGENT_SHELL_CWD` defaults to
 // `/tmp` so the page mounts a session immediately and Send is enabled
-// (URL-query `?cwd=` would also work but is not exercised here).
+// (URL-query `?cwd=` would also work but is not exercised here). Reuse
+// is allowed (outside CI) — the env shape is stable and a real-Claude
+// dev server is expensive to bring up, so reusing a hot one is a real
+// DX win without the mock-fixture footgun above.
 const realServer = {
   command: 'bun run dev',
   url: `http://localhost:${REAL_FRONTEND_PORT}`,
-  reuseExistingServer,
+  reuseExistingServer: reuseRealServer,
   timeout: 60_000,
   env: {
     AGENT_SHELL_FRONTEND_PORT: String(REAL_FRONTEND_PORT),

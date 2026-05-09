@@ -73,6 +73,13 @@ Open <http://localhost:5180>.
 > `AGENT_SHELL_HOST=0.0.0.0 bun run dev` so both Bun and Vite bind on all
 > interfaces and Vite accepts the proxied hostname.
 
+> **Multi-worktree dev (Playwright + sibling agents)**: if you also run
+> Playwright (`bun run test:e2e`) on a host that has another agent's
+> worktree active, set `AGENT_SHELL_E2E_PORT_OFFSET=500` in your shell so
+> the test ports don't collide with the sibling's `bun run dev`. Defaults
+> are fine for single-worktree dev. See `experiments/agent-shell/CLAUDE.md`
+> § Multi-worktree port hijacking for the full recipe.
+
 `VITE_AGENT_SHELL_CWD` is one of three ways to provide the cwd; the page
 also honors `?cwd=<absolute>` in the URL and an in-banner input that
 persists to `localStorage` on first submit. See README §Choosing a

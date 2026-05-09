@@ -116,6 +116,7 @@ the error.
 | `AGENT_SHELL_MOCK_FIXTURE` | _(unset)_ | Fixture path for `spawnFromFixture` (T7 mock spawner). When set, the backend replays the JSONL fixture instead of spawning `claude`. |
 | `AGENT_SHELL_MOCK_DELAY_MS` | `0` | Per-line replay delay for `spawnFromFixture`; positive values pace the fixture so cancel-mid-turn E2E variants have a real window. |
 | `VITE_AGENT_SHELL_CWD` | _(unset)_ | Frontend default `cwd` used when no prop / `?cwd=` query / `localStorage` value is set. The page's in-banner input writes to `localStorage` when no source is configured. |
+| `AGENT_SHELL_E2E_PORT_OFFSET` | `0` | Shifts every Playwright dev port by the same value (`5180/5181`, `5280/5281`, `5380/5381` → `+offset`). Recommended: set to `500` in any multi-worktree dev environment so a sibling worktree's `bun run dev` doesn't hijack Playwright's ports. Use values ≥ `500` — smaller offsets collide with Vite's HMR scratch ports on busy hosts. See `CLAUDE.md` § Multi-worktree port hijacking. |
 
 ## Test
 

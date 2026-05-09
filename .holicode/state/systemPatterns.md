@@ -247,3 +247,9 @@ the UI.
   generation, drifts from Rust source of truth.
 - Sprawling refactors that touch many crates at once: makes upstream merges brutal.
 - Embedding provider-specific logic outside of the corresponding executor crate.
+
+## Recurring gotchas
+- agent-shell experiment: multi-worktree port hijack, pnpm-only pre-push hook after root
+  `bun install`, global `box-sizing` flips needing a fixed-`height` audit, Send-button
+  multi-cause disable in E2E. Full recipes in
+  [`experiments/agent-shell/CLAUDE.md`](../../experiments/agent-shell/CLAUDE.md).

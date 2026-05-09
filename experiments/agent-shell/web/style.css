@@ -325,18 +325,41 @@ body {
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
-  /* VIB-121 — allow Send (and Stop, when running) to wrap below the
-   * textarea on very narrow viewports rather than forcing horizontal
-   * page scroll. Send keeps its existing right-of-textarea placement
-   * (VIB-122 will handle in-icon restructure). */
+  /* VIB-121 — allow Stop (when running) to wrap below the textarea wrap
+   * on very narrow viewports rather than forcing horizontal page scroll.
+   * VIB-122: Send is now overlaid inside `.composer-input-wrap`, so the
+   * row's flex children are the wrap + (optionally) Stop; flex-wrap still
+   * matters for the running state at narrow widths. */
   flex-wrap: wrap;
 }
-.composer-input {
+/* VIB-122 — wraps the textarea so the absolutely-positioned Send icon
+ * can anchor itself to the textarea's bottom-inline-end edge. The wrap
+ * (not the textarea) is the row's flex child so the icon's positioning
+ * context tracks the textarea's resize/min-height behavior exactly. */
+.composer-input-wrap {
+  position: relative;
   flex: 1 1 14rem;
   min-width: 0;
-  resize: vertical;
+  display: flex;
+}
+.composer-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  /* VIB-122 — disable native resize. The browser's resize grip is anchored
+   * to the textarea's bottom-right corner (regardless of `resize: vertical`
+   * limiting drag axis) and would sit directly under the overlaid Send
+   * icon, blocking pointer access to the grip. Modern chat composers
+   * (ChatGPT, Claude.ai, Slack) all opt out of native resize once they
+   * introduce inline corner controls; the textarea already has `rows={3}`
+   * + min-height + scroll for overflow. */
+  resize: none;
   min-height: 3rem;
   padding: 0.5rem 0.6rem;
+  /* VIB-122 — leave room at the inline-end for the overlaid Send icon
+   * (2rem icon + 0.4rem inset + 0.25rem buffer). Logical property so RTL
+   * mirrors automatically. */
+  padding-inline-end: 2.65rem;
   background: #0b0d12;
   color: #e6e7ea;
   border: 1px solid #2a2f3a;
@@ -347,6 +370,50 @@ body {
 .composer-input:focus {
   outline: none;
   border-color: #4a6fa8;
+}
+/* VIB-122 — Send icon overlaid inside the textarea wrap, anchored
+ * bottom-inline-end (bottom-right LTR / bottom-left RTL). 2rem × 2rem
+ * meets the ≥32×32px click-area floor under the global `box-sizing:
+ * border-box` reset (border included in the box). Hover/focus/disabled
+ * states match the prior `.composer-btn` palette so the visual
+ * vocabulary is preserved across the composer. */
+.composer-send-icon {
+  position: absolute;
+  bottom: 0.4rem;
+  inset-inline-end: 0.4rem;
+  width: 2rem;
+  height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: #1f2a3d;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 1rem;
+  line-height: 1;
+}
+.composer-send-icon:hover:not(:disabled) {
+  background: #2a3a52;
+}
+.composer-send-icon:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+.composer-send-icon:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.composer-send-arrow {
+  /* The Unicode up-arrow renders ~0.9em with default fonts; nudge so it
+   * sits visually centered without descender drift. */
+  display: inline-block;
+  font-size: 1.05rem;
+  line-height: 1;
+  transform: translateY(-1px);
 }
 .composer-btn,
 .composer-new {
@@ -374,11 +441,6 @@ body {
 .composer-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-.composer-btn[aria-busy='true'] {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
 }
 
 /* VIB-117 — inline spinner inside Send while a turn is in flight. Three

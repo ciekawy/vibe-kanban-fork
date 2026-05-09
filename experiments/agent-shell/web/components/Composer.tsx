@@ -11,6 +11,16 @@
 // activity state unambiguous: the user sees "I can't send right now" rather
 // than "the Send button vanished". Cmd/Ctrl+Enter is also blocked while
 // running by the early-return in `send()`.
+//
+// VIB-122: Send is rendered as an icon button (↑ arrow) overlaid inside
+// the textarea container at bottom-inline-end (bottom-right LTR / bottom-
+// left RTL). The textarea wrap is `position: relative` and the textarea
+// gets `padding-inline-end` so user text never runs under the icon. The
+// `aria-label` ("Send message" / "Sending message") preserves the
+// `getByRole('button', { name: 'Send' })` accessible-name match used by
+// existing e2e specs; the `data-testid="composer-send"` selector is also
+// preserved. Stop stays a sibling text button per the VIB-117 dual-
+// visibility design (Send visible-and-disabled, Stop alongside it).
 
 import { useCallback, useState, type KeyboardEvent } from 'react';
 import { useAssistantRuntime } from '@assistant-ui/react';
@@ -87,36 +97,42 @@ export function Composer({
         </button>
       </div>
       <div className="composer-row">
-        <textarea
-          className="composer-input"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder="Type a message — ⌘/Ctrl+Enter to send"
-          rows={3}
-        />
-        <button
-          type="button"
-          className="composer-btn"
-          onClick={send}
-          disabled={!sessionReady || !text.trim() || isRunning}
-          title={sendTitle}
-          aria-busy={isRunning ? true : undefined}
-          data-testid="composer-send"
-        >
-          {isRunning && (
-            <span
-              className="composer-btn-spinner"
-              aria-hidden="true"
-              data-testid="composer-send-spinner"
-            >
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
-          Send
-        </button>
+        <div className="composer-input-wrap">
+          <textarea
+            className="composer-input"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Type a message — ⌘/Ctrl+Enter to send"
+            rows={3}
+          />
+          <button
+            type="button"
+            className="composer-send-icon"
+            onClick={send}
+            disabled={!sessionReady || !text.trim() || isRunning}
+            title={sendTitle}
+            aria-label={isRunning ? 'Sending message' : 'Send message'}
+            aria-busy={isRunning ? true : undefined}
+            data-testid="composer-send"
+          >
+            {isRunning ? (
+              <span
+                className="composer-btn-spinner"
+                aria-hidden="true"
+                data-testid="composer-send-spinner"
+              >
+                <span />
+                <span />
+                <span />
+              </span>
+            ) : (
+              <span className="composer-send-arrow" aria-hidden="true">
+                ↑
+              </span>
+            )}
+          </button>
+        </div>
         {isRunning && (
           <button type="button" className="composer-btn stop" onClick={stop}>
             Stop

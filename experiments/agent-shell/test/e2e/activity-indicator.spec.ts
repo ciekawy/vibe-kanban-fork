@@ -88,3 +88,93 @@ test('activity indicator: Send disables, indicator shows, both reset on RunFinis
 
   expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
 });
+
+// VIB-124 — locks the indicator's hide-on-cancel branch.
+// CODEX residual note from VIB-117 round-1 review: the cancel branch was
+// covered by reducer reasoning (`RunFinished{cancelled}` clears `isRunning`
+// uniformly), but lacked a dedicated E2E assertion. This test fills the gap.
+//
+// To prove the cancel path is what hides the indicator (and not the
+// post-content path), the test:
+//   1. Waits for `indicator[data-visible="true"]` AND `Stop` visible.
+//   2. **Pre-content guard**: asserts zero real assistant bubbles exist
+//      at click time (the optimistic placeholder is filtered out via the
+//      `:not([data-message-id^="__optimistic"])` selector). This rules out
+//      the alternate branch where `assistantHasStartedStreaming === true`
+//      already hid the indicator.
+//   3. Clicks Stop.
+//   4. Asserts `aria-busy` clears on Send — proves `state.isRunning`
+//      actually flipped to false on `RunFinished{cancelled}`. Without
+//      this, the post-`data-visible="false"` assertion would pass
+//      vacuously if the indicator had hidden for any other reason.
+//   5. Asserts indicator hides + Stop hides.
+//
+// With the 200ms-paced success fixture the first assistant `Custom{thinking}`
+// event lands ~600ms after Send, so the pre-content window is comfortably
+// wide for normal CI scheduling. On pathologically slow CI the pre-content
+// guard would simply fail loudly (indicator visible but assistant bubble
+// already exists) rather than passing vacuously.
+test('activity indicator: hides on cancel mid-turn', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !isExpected409Noise(m)) {
+      consoleErrors.push(m.text());
+    }
+  });
+
+  await page.goto('/');
+
+  const sessionCode = page.locator('.shell-session code');
+  await expect(sessionCode).not.toHaveText('(creating…)', { timeout: 10_000 });
+
+  const sendBtn = page.getByTestId('composer-send');
+  const indicator = page.getByTestId('thinking-indicator');
+  const realAssistant = page.locator(
+    '.bubble.bubble-assistant:not([data-message-id^="__optimistic"])',
+  );
+
+  await page.getByRole('textbox').fill('list files in /tmp');
+  await expect(sendBtn).toBeEnabled({ timeout: 5_000 });
+  await sendBtn.click();
+
+  // Indicator visible + Send disabled + Stop ready, all while the run is
+  // pre-content. The Stop visibility check is given a tight 1s budget so
+  // we fail fast rather than drift into the post-content window if the
+  // dev server is sluggish.
+  const stopBtn = page.getByRole('button', { name: 'Stop' });
+  await expect(stopBtn).toBeVisible({ timeout: 1_000 });
+  await expect(indicator).toHaveAttribute('data-visible', 'true', {
+    timeout: 1_500,
+  });
+  await expect(sendBtn).toBeDisabled();
+
+  // Pre-content guard — the cancel below MUST hit while no real assistant
+  // bubble exists, otherwise the indicator-hide we observe afterwards would
+  // be from the content-arrival branch, not the cancel branch (CODEX
+  // VIB-124 round-1 finding). The optimistic placeholder is filtered out
+  // by `data-message-id^="__optimistic"`, matching existing specs.
+  await expect(realAssistant).toHaveCount(0);
+
+  await stopBtn.click();
+
+  // Post-cancel — `aria-busy` clearing proves `state.isRunning` flipped to
+  // false on `RunFinished{cancelled}`. Without this assertion, the
+  // `data-visible="false"` check below could pass for any reason
+  // (including a pre-existing post-content hide); pinning it to the
+  // running-state flip is what locks the cancel-path contract.
+  await expect(sendBtn).not.toHaveAttribute('aria-busy', 'true', {
+    timeout: 5_000,
+  });
+  await expect(indicator).toHaveAttribute('data-visible', 'false', {
+    timeout: 5_000,
+  });
+  await expect(stopBtn).toBeHidden({ timeout: 5_000 });
+
+  // Send re-enables once we re-fill the textarea (the composer cleared it
+  // on send; without fresh text the empty-text branch keeps Send disabled
+  // for an unrelated reason).
+  await page.getByRole('textbox').fill('follow-up');
+  await expect(sendBtn).toBeEnabled({ timeout: 5_000 });
+
+  expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
+});

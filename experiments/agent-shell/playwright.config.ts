@@ -65,6 +65,12 @@ const errorServer = {
     AGENT_SHELL_FRONTEND_PORT: String(ERROR_FRONTEND_PORT),
     AGENT_SHELL_BACKEND_PORT: String(ERROR_BACKEND_PORT),
     AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-error.jsonl',
+    // VIB-124: pace the error fixture so the activity-indicator-error
+    // spec has a real visible window for `data-visible="true"` before
+    // the result-line emits the error. 200ms × 7 lines ≈ 1.4s — well
+    // under the 5s recovery.spec.ts budget so the existing test is
+    // unaffected.
+    AGENT_SHELL_MOCK_DELAY_MS: '200',
     VITE_AGENT_SHELL_CWD: '/tmp',
   },
 };
@@ -138,7 +144,7 @@ export default defineConfig({
         // `playwright show-trace`.)
         {
           name: 'mock-error',
-          testMatch: /recovery\.spec\.ts/,
+          testMatch: /(recovery|activity-indicator-error)\.spec\.ts/,
           use: {
             baseURL: `http://localhost:${ERROR_FRONTEND_PORT}`,
             browserName: 'chromium',

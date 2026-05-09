@@ -1,5 +1,8 @@
 import type { SpawnHandle } from './spawn.ts';
 import type { SessionLog } from './log.ts';
+import type { SseChannel } from './sse.ts';
+import type { Emitter } from './agui.ts';
+import type { RunStarted } from '../shared/agui-types.ts';
 
 export type SessionStatus = 'ready' | 'running' | 'failed';
 
@@ -13,6 +16,20 @@ export interface Session {
   log: SessionLog;
   lastActivityAt: number;
   createdAt: number;
+  // SSE channel for the (single) connected client. Replaced when a new
+  // `GET /events` request arrives; closed when the client disconnects.
+  channel: SseChannel | undefined;
+  // Most recent `RunStarted` so a fresh `GET /events` connection can
+  // replay it (per STORY-01 Scenario 5). Updated on every turn start.
+  lastRunStarted: RunStarted | undefined;
+  // Per-turn AG-UI emitter. `undefined` between turns. Set in `runTurn`,
+  // cleared in its `finally` block. The cancel route calls `emitter.cancel()`
+  // so the per-line state machine knows the turn was force-terminated.
+  emitter: Emitter | undefined;
+  // Set to true when the previous SSE channel was lost mid-turn so the
+  // next reconnect can emit a `RunError { message: "channel_lost" }`
+  // (STORY-01 Scenario 5). Cleared once the warning is delivered.
+  channelLostMidTurn: boolean;
 }
 
 export type AcquireResult =
@@ -41,6 +58,10 @@ export function acquire(opts: {
     log: opts.log,
     lastActivityAt: now,
     createdAt: now,
+    channel: undefined,
+    lastRunStarted: undefined,
+    emitter: undefined,
+    channelLostMidTurn: false,
   };
   current = session;
   return { kind: 'acquired', session };
@@ -64,6 +85,14 @@ export async function release(id: string): Promise<void> {
     } catch {
       /* swallowed; we're tearing down */
     }
+  }
+  if (s.channel) {
+    try {
+      await s.channel.close();
+    } catch {
+      /* swallowed; we're tearing down */
+    }
+    s.channel = undefined;
   }
   await s.log.append({ kind: 'session_released' });
   await s.log.close();

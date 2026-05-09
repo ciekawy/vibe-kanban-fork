@@ -23,9 +23,18 @@ export interface SpawnHandle {
   proc?: Subprocess;
   // Cleanup any stderr listeners / read tasks. Idempotent.
   dispose(): void;
+  // Last `STDERR_TAIL_BYTES` of stderr, decoded as UTF-8 (with replacement
+  // for invalid sequences). Used by `routes.ts` to build a `RunError`
+  // payload when the CLI exits non-zero without emitting a `result` line.
+  // Returns `''` for the fixture path (no stderr produced).
+  stderrTail(): string;
 }
 
 const KILL_GRACE_MS = 2000;
+// Cap retained stderr at 8 KB. Enough to surface a typical claude error
+// banner ("Error: invalid API key", a Node stack trace, etc.) without
+// blowing up the heap when a runaway CLI floods stderr.
+const STDERR_TAIL_BYTES = 8 * 1024;
 
 export function spawnClaude(opts: SpawnOpts): SpawnHandle {
   if (env.mockFixture) {
@@ -47,15 +56,21 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   if (model) args.push('--model', model);
   if (opts.sessionId) args.push('--session-id', opts.sessionId);
 
-  // stderr is `inherit` for v0.1 so a noisy CLI cannot fill an unread pipe
-  // and deadlock the child waiting on stdout. T3 will reintroduce a piped
-  // stderr with a small ring-buffer tail to feed AG-UI `RunError` payloads.
+  // stderr is piped so the route layer can surface the tail in a
+  // `RunError` payload on non-zero exit (STORY-02 Scenario 5). The pipe
+  // is drained in the background — if it stayed unread, a chatty CLI
+  // could fill the kernel buffer and deadlock the child waiting on
+  // stdout. The reader retains only the last `STDERR_TAIL_BYTES`.
   const proc = Bun.spawn([env.claudeBin, ...args], {
     cwd: opts.cwd,
     stdin: 'pipe',
     stdout: 'pipe',
-    stderr: 'inherit',
+    stderr: 'pipe',
   });
+
+  const stderrTail = startStderrDrain(
+    proc.stderr as ReadableStream<Uint8Array>,
+  );
 
   // v0.1: write the user turn as a single stream-json `user` message line and
   // close stdin so the CLI emits its result and exits.
@@ -86,6 +101,7 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
     stdout: streamReader(proc.stdout as ReadableStream<Uint8Array>),
     exited,
     proc,
+    stderrTail: () => stderrTail.read(),
     async cancel() {
       if (killed) return;
       killed = true;
@@ -129,10 +145,58 @@ function spawnFromFixture(path: string): SpawnHandle {
   return {
     stdout: streamReader(stream),
     exited: Promise.resolve({ code: 0, signal: null }),
+    stderrTail: () => '',
     async cancel() {
       // Replay can't be cancelled; it ends with the controller.close().
     },
     dispose() {},
+  };
+}
+
+interface StderrTail {
+  read(): string;
+}
+
+// Drains stderr into a fixed-size byte ring so the kernel pipe never blocks
+// the child on backpressure, and a `read()` call returns the most recent
+// `STDERR_TAIL_BYTES` (UTF-8 decoded with replacement for partial codepoints
+// on the leading edge — acceptable for diagnostic surfacing).
+function startStderrDrain(stream: ReadableStream<Uint8Array>): StderrTail {
+  let ring = new Uint8Array(0);
+  void (async () => {
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (value.byteLength >= STDERR_TAIL_BYTES) {
+          ring = value.subarray(value.byteLength - STDERR_TAIL_BYTES).slice();
+        } else {
+          const merged = new Uint8Array(ring.byteLength + value.byteLength);
+          merged.set(ring, 0);
+          merged.set(value, ring.byteLength);
+          ring =
+            merged.byteLength <= STDERR_TAIL_BYTES
+              ? merged
+              : merged.subarray(merged.byteLength - STDERR_TAIL_BYTES).slice();
+        }
+      }
+    } catch {
+      // Reader released or stream errored — nothing to do; the tail keeps
+      // whatever was buffered up to that point.
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* already released */
+      }
+    }
+  })();
+  return {
+    read() {
+      return new TextDecoder('utf-8', { fatal: false }).decode(ring);
+    },
   };
 }
 

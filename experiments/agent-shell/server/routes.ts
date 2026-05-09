@@ -14,9 +14,21 @@ import {
   touch,
   type Session,
 } from './sessions.ts';
+import { Emitter } from './agui.ts';
+import { openSseChannel, type SseChannel } from './sse.ts';
+import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
 
 export function buildRoutes(): Hono {
   const app = new Hono();
+
+  // Channels that have been intentionally superseded by a newer
+  // `GET /events`. The new `onReady` adds the prior channel to this set
+  // BEFORE any await, so the prior `onClose` (which can race with the new
+  // `onReady`'s replay-write and close-prev-await) can tell whether its
+  // disconnect is a handover (skip the `channelLostMidTurn` flip) or a
+  // genuine transport failure (set the flag). Members are GC'd along with
+  // the channel, so this is bounded.
+  const supersededChannels = new WeakSet<SseChannel>();
 
   app.get('/api/health', (c) =>
     c.json({ ok: true, version: env.version }),
@@ -85,6 +97,91 @@ export function buildRoutes(): Hono {
     });
   });
 
+  app.get('/api/sessions/:id/events', (c) => {
+    const s = get(c.req.param('id'));
+    if (!s) return c.json({ error: 'session_not_found' }, 404);
+
+    let myChannel: SseChannel | undefined;
+    return openSseChannel(c, {
+      async onReady(ch) {
+        // Single-channel-per-session, with two ordering invariants the
+        // new channel's wire MUST satisfy:
+        //
+        // (i)  First event on the new channel is the replay `RunStarted`
+        //      (TD §3.2 + STORY-01 Scenario 4/5). Sending it BEFORE
+        //      publishing `s.channel = ch` keeps the live sink pointed
+        //      at `prev` while the replay is in flight, so a turn event
+        //      firing during the replay can't beat it onto the wire.
+        // (ii) The prior channel's `onClose` (which may fire concurrently
+        //      with both the replay and the `await prev.close()` below)
+        //      MUST NOT flip `channelLostMidTurn` — the disconnect is an
+        //      intentional handover, not a transport failure. We
+        //      synchronously mark `prev` as superseded BEFORE any await,
+        //      and `onClose` checks that flag (in addition to the post-
+        //      publication `s.channel !== myChannel` check, which only
+        //      kicks in once the publication actually lands).
+        //
+        // Order: (0) mark prev superseded → (1) replay → (2) publish →
+        // (3) close prev. All three async boundaries (steps 1/3) are
+        // safe under the marker.
+        const prev = s.channel && s.channel !== ch ? s.channel : undefined;
+        if (prev) supersededChannels.add(prev);
+
+        // Capture-and-clear the channel-lost flag *now*, before any
+        // await — a racing `onClose` would itself check `superseded`
+        // first, so it wouldn't re-arm the flag, but capturing here makes
+        // the intent explicit and tolerant of future flag-flippers.
+        const wasChannelLost = s.channelLostMidTurn;
+        s.channelLostMidTurn = false;
+
+        // (1) Replay onto `ch` directly. STORY-01 Scenario 4 seeds a
+        // session-init id when no turn has run yet.
+        const init: RunStarted = s.lastRunStarted ?? {
+          type: 'RunStarted',
+          threadId: s.id,
+          runId: 'session-init',
+        };
+        if (!s.lastRunStarted) s.lastRunStarted = init;
+        await ch.send(init);
+
+        // STORY-01 Scenario 5: tell the reconnecting client it missed
+        // deltas (we don't replay them in v0.1).
+        if (wasChannelLost) {
+          await ch.send({
+            type: 'RunError',
+            message: 'channel_lost',
+            code: 'channel_lost',
+          });
+        }
+
+        // (2) Publish — from now on, the sink routes live events to `ch`.
+        s.channel = ch;
+        myChannel = ch;
+
+        // (3) Close `prev`. Its `onClose` sees `superseded === true` and
+        // returns early — handover, not transport failure.
+        if (prev) {
+          try {
+            await prev.close();
+          } catch {
+            /* ignore */
+          }
+        }
+      },
+      onClose() {
+        if (myChannel && supersededChannels.has(myChannel)) return;
+        // Belt-and-braces: a newer `GET /events` may have already
+        // replaced `s.channel` (and marked us superseded; the WeakSet
+        // check above is the primary guard). This second check covers
+        // the boundary where the marker hasn't been set yet — i.e., the
+        // new `onReady` hasn't run.
+        if (s.channel !== myChannel) return;
+        s.channel = undefined;
+        if (s.status === 'running') s.channelLostMidTurn = true;
+      },
+    });
+  });
+
   app.post('/api/sessions/:id/messages', async (c) => {
     const s = get(c.req.param('id'));
     if (!s) return c.json({ error: 'session_not_found' }, 404);
@@ -127,9 +224,11 @@ export function buildRoutes(): Hono {
       kind: 'session_cancelled',
       runId: s.currentRunId,
     });
+    // Cancel via the emitter so its state machine marks the turn as
+    // finalised — that prevents a late `result` line from also emitting
+    // `RunFinished{success}`. The emitter's sink writes to channel + log.
+    s.emitter?.cancel();
     await s.activeProc.cancel();
-    // The runTurn finally block will reset status to 'ready' (it observes
-    // s.cancelled) and clear activeProc / currentRunId.
     touch(s);
     return c.json({ ok: true });
   });
@@ -149,49 +248,128 @@ async function runTurn(
   text: string,
   runId: string,
 ): Promise<void> {
-  const proc = spawnClaude({
-    cwd: s.cwd,
-    prompt: text,
-    sessionId: s.id,
-  });
-  s.activeProc = proc;
-  const buf = new LineBuffer();
+  // Single sink writing every AG-UI event to BOTH the SSE channel (for the
+  // live frontend) and the JSONL log (forensics + STORY-02 Scenario 7's
+  // interleaved chronological order requirement). Shared between the
+  // per-line `Emitter` and the route-layer cancel/RunStarted emissions.
+  const sink = (ev: AgUiEvent): void => {
+    void s.log.append({ kind: 'agui_event', event: ev });
+    void s.channel?.send(ev);
+  };
+  const emitter = new Emitter({ threadId: s.id, runId, sink });
+  s.emitter = emitter;
+
+  const runStarted: RunStarted = {
+    type: 'RunStarted',
+    threadId: s.id,
+    runId,
+  };
+  s.lastRunStarted = runStarted;
+  // The Emitter class doesn't synthesise RunStarted (TD §3.2 issues it on
+  // session bind / turn start; the route owns that, the per-line state
+  // machine doesn't). Push it via the shared sink so it lands in both
+  // the channel and the log.
+  sink(runStarted);
+
+  // User-message AG-UI triple, emitted synchronously before spawn.
+  const userMessageId = `u-${randomUUID()}`;
+  sink({ type: 'TextMessageStart', messageId: userMessageId, role: 'user' });
+  sink({ type: 'TextMessageContent', messageId: userMessageId, delta: text });
+  sink({ type: 'TextMessageEnd', messageId: userMessageId });
+
+  // Spawn + stream-iteration both run inside the guarded section. Any
+  // throw from `spawnClaude` (bad CLAUDE_BIN, EACCES on cwd, etc.) OR
+  // from the stdout `for await` (stream errored mid-turn) must surface
+  // a `RunError` on the SSE channel and run cleanup — not escape silently
+  // into the route's outer `.catch()` which only logs `turn_internal_error`.
+  let proc: ReturnType<typeof spawnClaude> | undefined;
   let sawResultLine = false;
   let resultIsError = false;
-
   try {
-    for await (const chunk of proc.stdout) {
-      for (const r of buf.push(chunk)) {
-        const seen = await handleLine(s, r);
+    try {
+      proc = spawnClaude({
+        cwd: s.cwd,
+        prompt: text,
+        sessionId: s.id,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      emitter.fail(`spawn_failed: ${message}`, 'spawn_failed');
+      await s.log.append({
+        kind: 'session_failed',
+        runId,
+        reason: 'spawn_failed',
+        message,
+      });
+      resultIsError = true;
+      throw err; // outer finally still runs for cleanup; the route's
+      // `.catch()` re-logs but the SSE side is already finalised.
+    }
+    s.activeProc = proc;
+    const buf = new LineBuffer();
+
+    try {
+      for await (const chunk of proc.stdout) {
+        for (const r of buf.push(chunk)) {
+          const seen = await handleLine(s, emitter, r);
+          if (seen.result) sawResultLine = true;
+          if (seen.error) resultIsError = true;
+        }
+      }
+      for (const r of buf.flush()) {
+        const seen = await handleLine(s, emitter, r);
         if (seen.result) sawResultLine = true;
         if (seen.error) resultIsError = true;
       }
-    }
-    for (const r of buf.flush()) {
-      const seen = await handleLine(s, r);
-      if (seen.result) sawResultLine = true;
-      if (seen.error) resultIsError = true;
+    } catch (err) {
+      // Stream errored mid-turn (broken pipe, fixture file ENOENT, etc).
+      // Surface a `RunError` to the channel and let cleanup proceed.
+      if (!s.cancelled) {
+        const message = err instanceof Error ? err.message : String(err);
+        emitter.fail(`stream_error: ${message}`, 'stream_error');
+        await s.log.append({
+          kind: 'session_failed',
+          runId,
+          reason: 'stream_error',
+          message,
+        });
+        resultIsError = true;
+      }
+      // Don't rethrow — we've handled it; finally proceeds.
     }
     const exit = await proc.exited;
     // A non-zero exit caused by our own cancel is not a failure.
     if (exit.code !== 0 && !sawResultLine && !s.cancelled) {
       resultIsError = true;
+      const tail = proc.stderrTail?.() ?? '';
+      const message = tail
+        ? `claude exited ${exit.code}: ${tail}`
+        : `claude exited ${exit.code}`;
+      // The emitter's own state machine is idempotent; calling `fail` here
+      // produces a `RunError` event only if no terminal event was issued
+      // by `handleResult` already.
+      emitter.fail(message, `exit_${exit.code}`);
       await s.log.append({
         kind: 'session_failed',
         runId,
         exit_code: exit.code,
+        stderr_tail: tail || undefined,
       });
     }
   } finally {
-    proc.dispose();
+    proc?.dispose();
     s.activeProc = undefined;
     if (s.cancelled) {
+      // Cancel route already emitted run_cancelled + RunFinished(cancelled).
+      // Mark the emitter as finalised so a late `result` line can't double-
+      // emit.
       s.status = 'ready';
       s.cancelled = false;
     } else {
       s.status = resultIsError ? 'failed' : 'ready';
     }
     s.currentRunId = undefined;
+    s.emitter = undefined;
     touch(s);
     await s.log.append({ kind: 'turn_ended', runId, status: s.status });
   }
@@ -199,13 +377,10 @@ async function runTurn(
 
 async function handleLine(
   s: Session,
+  emitter: Emitter,
   r: LineParseResult,
 ): Promise<{ result: boolean; error: boolean }> {
   if (r.kind === 'invalid') {
-    // Per TD §3.2 / §4.1, an unparseable line is a run-error condition. We
-    // log the offender, mark the turn as errored, but keep draining the
-    // stream so subsequent log entries land for forensics. T3 will surface
-    // this via an AG-UI `RunError` event.
     await s.log.append({
       kind: 'cli_line_invalid',
       reason: r.reason,
@@ -215,9 +390,14 @@ async function handleLine(
       kind: 'session_failed',
       reason: r.reason === 'oversize' ? 'line_oversize' : 'line_syntax',
     });
+    emitter.fail(
+      r.reason === 'oversize' ? 'line_oversize' : 'line_syntax',
+      r.reason === 'oversize' ? 'line_oversize' : 'line_syntax',
+    );
     return { result: false, error: true };
   }
   await s.log.append({ kind: 'cli_line', line: r.line });
+  emitter.emit(r.line);
   if (r.line.type !== 'result') return { result: false, error: false };
   const isError =
     r.line.is_error === true ||

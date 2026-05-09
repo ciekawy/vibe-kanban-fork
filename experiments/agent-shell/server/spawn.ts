@@ -54,6 +54,11 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   ];
   const model = opts.model ?? env.claudeModel;
   if (model) args.push('--model', model);
+  // VIB-114: `--effort <level>` lets the operator force higher reasoning
+  // budget (e.g. `high` / `max`). Without it the CLI's per-model default
+  // applies, which often skips thinking on trivial prompts.
+  const effort = env.claudeEffort;
+  if (effort) args.push('--effort', effort);
   if (opts.sessionId) args.push('--session-id', opts.sessionId);
 
   // stderr is piped so the route layer can surface the tail in a

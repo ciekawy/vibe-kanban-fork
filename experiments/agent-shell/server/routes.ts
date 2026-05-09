@@ -252,9 +252,31 @@ async function runTurn(
   // live frontend) and the JSONL log (forensics + STORY-02 Scenario 7's
   // interleaved chronological order requirement). Shared between the
   // per-line `Emitter` and the route-layer cancel/RunStarted emissions.
+  //
+  // VIB-114: passively tally per-turn signals as events flow so a
+  // synthetic `turn_summary` JSONL line can be appended at run-end. Pure
+  // observation — no behavior change to the sink itself.
+  let hadThinking = false;
+  let hadToolCalls = false;
+  let outputTextChars = 0;
+  const assistantMessageIds = new Set<string>();
   const sink = (ev: AgUiEvent): void => {
     void s.log.append({ kind: 'agui_event', event: ev });
     void s.channel?.send(ev);
+    // Tally for turn_summary. Track assistant message ids via Start so
+    // TextMessageContent deltas for the user echo aren't counted.
+    if (ev.type === 'TextMessageStart' && ev.role === 'assistant') {
+      assistantMessageIds.add(ev.messageId);
+    } else if (
+      ev.type === 'TextMessageContent' &&
+      assistantMessageIds.has(ev.messageId)
+    ) {
+      outputTextChars += ev.delta.length;
+    } else if (ev.type === 'ToolCallStart') {
+      hadToolCalls = true;
+    } else if (ev.type === 'Custom' && ev.name === 'thinking') {
+      hadThinking = true;
+    }
   };
   const emitter = new Emitter({ threadId: s.id, runId, sink });
   s.emitter = emitter;
@@ -372,6 +394,16 @@ async function runTurn(
     s.emitter = undefined;
     touch(s);
     await s.log.append({ kind: 'turn_ended', runId, status: s.status });
+    // VIB-114: per-turn observation line — lets `grep had_thinking
+    // .sessions/<id>.jsonl` confirm the thinking path was exercised
+    // without scrubbing every AG-UI event. Pure observation.
+    await s.log.append({
+      kind: 'turn_summary',
+      runId,
+      had_thinking: hadThinking,
+      had_tool_calls: hadToolCalls,
+      output_text_chars: outputTextChars,
+    });
   }
 }
 

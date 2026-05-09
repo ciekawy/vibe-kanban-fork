@@ -26,6 +26,26 @@ export const env = {
   get claudeModel(): string | undefined {
     return process.env.CLAUDE_MODEL;
   },
+  // VIB-114: opt-in `--effort <level>` passthrough for the spawned `claude`
+  // CLI. Whether the model emits `thinking` content blocks is a function of
+  // (model × effort × prompt complexity); for trivial prompts at default
+  // effort, modern Claude often skips thinking entirely. Setting this to
+  // `high` (or `max`) makes thinking reliably observable end-to-end.
+  // Undefined → no `--effort` flag passed; CLI default applies.
+  //
+  // Validated against the issue body's enum (`low | medium | high | xhigh
+  // | max`). Unknown values are treated fail-soft — warned once and
+  // dropped — so a typo (e.g. `CLAUDE_EFFORT=hgh`) doesn't turn an
+  // observability tweak into a turn-time CLI failure. This is an
+  // observability knob, not a correctness gate; falling back to the CLI
+  // default beats failing the run.
+  get claudeEffort(): string | undefined {
+    const raw = process.env.CLAUDE_EFFORT;
+    if (raw === undefined || raw === '') return undefined;
+    if (CLAUDE_EFFORT_VALUES.has(raw)) return raw;
+    warnInvalidClaudeEffort(raw);
+    return undefined;
+  },
   get mockFixture(): string | undefined {
     return process.env.AGENT_SHELL_MOCK_FIXTURE;
   },
@@ -41,5 +61,36 @@ export const env = {
   },
   get version(): string {
     return pkg.version as string;
+  },
+};
+
+// Allowed `claude --effort` values per the VIB-114 issue body. Kept module-
+// local so the getter validation and the env unit tests share one source.
+const CLAUDE_EFFORT_VALUES = new Set([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+// Memoised so a misconfigured CLAUDE_EFFORT only logs once per value per
+// process — `env.claudeEffort` is read on every spawn, and we don't want a
+// hot loop to flood stderr with the same warning.
+const warnedClaudeEffortValues = new Set<string>();
+function warnInvalidClaudeEffort(value: string): void {
+  if (warnedClaudeEffortValues.has(value)) return;
+  warnedClaudeEffortValues.add(value);
+  const allowed = [...CLAUDE_EFFORT_VALUES].join(' | ');
+  console.warn(
+    `[agent-shell] CLAUDE_EFFORT=${JSON.stringify(value)} is not one of {${allowed}}; ignoring and falling back to the CLI default.`,
+  );
+}
+
+// Test-only escape hatch for the warn-once memo. Module-private state would
+// otherwise leak between unit tests run in the same process.
+export const __claudeEffortTestOnly = {
+  resetWarnings(): void {
+    warnedClaudeEffortValues.clear();
   },
 };

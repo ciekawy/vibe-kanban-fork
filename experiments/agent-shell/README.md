@@ -112,6 +112,7 @@ the error.
 | `AGENT_SHELL_SESSION_DIR` | `<repo>/.sessions` | JSONL log directory |
 | `CLAUDE_BIN` | `claude` | Path to the Claude Code binary |
 | `CLAUDE_MODEL` | _(unset → CLI default)_ | Model id passed via `--model` |
+| `CLAUDE_EFFORT` | _(unset → CLI default)_ | Reasoning-effort level passed via `--effort` (e.g. `low` / `medium` / `high` / `max`). Set `high` (or higher) to make `thinking` content blocks reliably stream — at default effort, modern Claude models often skip thinking on trivial prompts. |
 | `AGENT_SHELL_MOCK_FIXTURE` | _(unset)_ | Fixture path for `spawnFromFixture` (T7 mock spawner). When set, the backend replays the JSONL fixture instead of spawning `claude`. |
 | `AGENT_SHELL_MOCK_DELAY_MS` | `0` | Per-line replay delay for `spawnFromFixture`; positive values pace the fixture so cancel-mid-turn E2E variants have a real window. |
 | `VITE_AGENT_SHELL_CWD` | _(unset)_ | Frontend default `cwd` used when no prop / `?cwd=` query / `localStorage` value is set. The page's in-banner input writes to `localStorage` when no source is configured. |

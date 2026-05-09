@@ -52,9 +52,18 @@ cd experiments/agent-shell
 bun install                                  # if first run
 export CLAUDE_BIN=$(which claude)
 export CLAUDE_MODEL=<same model VK uses>     # optional; omit to take the CLI default
+export CLAUDE_EFFORT=high                    # optional; recommended for thinking visibility
 export VITE_AGENT_SHELL_CWD=<absolute path same as VK project cwd>
 bun run dev
 ```
+
+> **Tip — thinking visibility (VIB-114)**: set `CLAUDE_EFFORT=high` (or
+> `max`) before `bun run dev` to ensure `thinking` content blocks are
+> streamed during the comparison. Default effort skips thinking on
+> trivial prompts, which can make the streaming-thinking UX look like
+> it's missing when in fact the model just didn't emit any. Mirror the
+> same effort level in VK if you want the comparison to be apples-to-
+> apples.
 
 Open <http://localhost:5180>.
 

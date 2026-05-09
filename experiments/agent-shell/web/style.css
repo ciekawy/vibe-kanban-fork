@@ -198,17 +198,45 @@ body {
 
 .composer {
   display: flex;
-  align-items: center;
-  gap: 0.6rem;
+  flex-direction: column;
+  gap: 0.5rem;
   padding: 0.6rem 0.75rem;
-  border: 1px dashed #2a2f3a;
+  border: 1px solid #2a2f3a;
   border-radius: 8px;
   margin-top: 0.5rem;
-  color: #6a7280;
+  background: #0d1118;
   font-size: 0.85rem;
 }
-.composer button {
-  margin-left: auto;
+.composer-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #9aa0a6;
+}
+.composer-status .err { color: #ff8b8b; }
+.composer-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+.composer-input {
+  flex: 1;
+  resize: vertical;
+  min-height: 3rem;
+  padding: 0.5rem 0.6rem;
+  background: #0b0d12;
+  color: #e6e7ea;
+  border: 1px solid #2a2f3a;
+  border-radius: 6px;
+  font: inherit;
+  line-height: 1.4;
+}
+.composer-input:focus {
+  outline: none;
+  border-color: #4a6fa8;
+}
+.composer-btn,
+.composer-new {
   padding: 0.35rem 0.7rem;
   background: #1f2a3d;
   color: #cfe1ff;
@@ -216,8 +244,21 @@ body {
   border-radius: 6px;
   cursor: pointer;
   font-size: 0.85rem;
+  font-family: inherit;
 }
-.composer button:disabled {
+.composer-btn.stop {
+  background: #3a2222;
+  color: #ffb0b0;
+  border-color: #553030;
+}
+.composer-new {
+  background: transparent;
+  color: #9aa0a6;
+  border-color: #2a2f3a;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.55rem;
+}
+.composer-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

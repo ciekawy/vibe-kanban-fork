@@ -1,18 +1,45 @@
-// T5 App shell: header strip + <MessageList/> + composer placeholder.
-// T6 (VIB-104) replaces the placeholder with the real composer.
-//
-// A "Send 'hi'" debug button is retained so T5 can be exercised in a
-// browser without T6 — once T6 lands, the button moves out of the shell.
+// App shell: header + <MessageList/> + <Composer/>. The whole shell is
+// remounted on "New session" by bumping a key on <AppShell/>; the runtime
+// hook re-creates a backend session on mount.
 
-import { useAssistantRuntime } from '@assistant-ui/react';
+import { useCallback, useState } from 'react';
 import {
   AssistantRuntimeProvider,
   useAgentShellRuntime,
 } from './runtime/useAgentShellRuntime.ts';
 import { MessageList } from './components/MessageList';
+import { Composer } from './components/Composer';
 
 export function App() {
+  const [sessionVersion, setSessionVersion] = useState(0);
+  const newSession = useCallback(() => {
+    setSessionVersion((v) => v + 1);
+  }, []);
+  return <AppShell key={sessionVersion} onNewSession={newSession} />;
+}
+
+function AppShell({ onNewSession }: { onNewSession: () => void }) {
   const { runtime, sessionId, state, sseError } = useAgentShellRuntime();
+
+  // "New session" path: best-effort DELETE the current session so the
+  // server-side single-slot is freed before remount; the parent's key bump
+  // then drops this subtree and the fresh hook auto-POSTs a new session.
+  // POST /api/sessions/:id/cancel only stops the in-flight run — it leaves
+  // the slot occupied, so a follow-up POST /api/sessions would 409 and the
+  // hook would adopt the same id (no recovery). DELETE is the correct path.
+  const handleNewSession = useCallback(async () => {
+    if (sessionId) {
+      try {
+        await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' });
+      } catch {
+        /* best-effort; remount proceeds regardless */
+      }
+    }
+    onNewSession();
+  }, [sessionId, onNewSession]);
+
+  const error = sseError ?? state.lastError;
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <main className="shell">
@@ -23,35 +50,14 @@ export function App() {
             {state.isRunning && <span className="shell-running">running</span>}
           </div>
         </header>
-        {(sseError || state.lastError) && (
-          <div className="shell-banner">
-            {state.lastError && <div className="err">RunError: {state.lastError}</div>}
-            {sseError && <div className="err">SSE: {sseError}</div>}
-          </div>
-        )}
         <MessageList />
-        <ComposerPlaceholder sessionId={sessionId} />
+        <Composer
+          isRunning={state.isRunning}
+          sessionReady={!!sessionId}
+          error={error}
+          onNewSession={handleNewSession}
+        />
       </main>
     </AssistantRuntimeProvider>
-  );
-}
-
-function ComposerPlaceholder({ sessionId }: { sessionId: string | undefined }) {
-  // T6 replaces this with the real composer. For now: a debug send button
-  // so T5 can be smoke-tested independently.
-  const runtime = useAssistantRuntime();
-  const sendHi = () => {
-    runtime.thread.append({
-      role: 'user',
-      content: [{ type: 'text', text: 'hi' }],
-    });
-  };
-  return (
-    <div className="composer composer-placeholder">
-      <span>composer (T6)</span>
-      <button type="button" onClick={sendHi} disabled={!sessionId}>
-        debug: send "hi"
-      </button>
-    </div>
   );
 }

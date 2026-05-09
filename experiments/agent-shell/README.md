@@ -1,68 +1,74 @@
 # agent-shell
 
-Minimal TypeScript POC that mirrors Vibe Kanban's core value (spawn AI coding CLI + render conversation in chat UI) using a fresh, lightweight architecture.
+Minimal TypeScript PoC that mirrors Vibe Kanban's core value (spawn an AI
+coding CLI + render the conversation in a chat UI) with a fresh,
+lightweight architecture. Closes the v0.1 epic
+[`VIB-98`](https://github.com/ciekawy/vibe-kanban) — see
+[`.holicode/specs/agent-shell/`](../../.holicode/specs/agent-shell/) for
+the spec set (business → functional → technical design → tasks).
 
-**Status**: planning phase. See linked epic in Vibe Kanban project for current state.
+> **Status**: v0.1 (T1–T8 landed on `feature/agent-shell-poc`). Ready
+> for the side-by-side walkthrough — see
+> [`docs/side-by-side.md`](docs/side-by-side.md).
 
 ## Architectural principles
 
-- KISS / DRY / PoC grade
-- Designed independently from VK (reference, don't copy the 5-stage derivation pipeline)
-- Lightweight, scalable, modern
-- Comparable to VK side-by-side on the same Claude Code session
+- KISS / DRY / PoC grade — designed independently from VK's 5-stage
+  derivation pipeline.
+- One Bun process serves both the HTTP API and the SSE channel; a single
+  `claude` subprocess at a time.
+- AG-UI events on the wire, assistant-ui's `ExternalStoreRuntime` on the
+  client.
+- Localhost-only, no auth, no worktrees in v0.1 (see TD-FOLLOWUPs in
+  `.holicode/specs/agent-shell/02-technical-design.md` §10 for the
+  deferred surface).
 
 ## Stack v0.1
 
-- **Backend**: Bun + Hono
-- **Frontend**: React + Vite + `@assistant-ui/react`
-- **Protocol**: AG-UI events over SSE
-- **CLI**: Claude Code via `Bun.spawn()` with `--output-format=stream-json` (single CLI, single session in v0.1)
+| Layer | Choice |
+|---|---|
+| Backend | Bun + Hono (one process, port `5181`) |
+| Frontend | React 19 + Vite + `@assistant-ui/react` (port `5180`) |
+| Wire protocol | AG-UI events over SSE |
+| CLI | `claude --output-format=stream-json --include-partial-messages` via `Bun.spawn` |
+| Storage | In-memory session map + append-only JSONL log under `.sessions/` |
+| Tests | `bun test` (unit) + Playwright (E2E with mocked stream-json fixture) |
 
-## v0.1 Constraints
+## Prerequisites
 
-- In-memory state + JSONL session log files (no SQLite)
-- Localhost-only, no auth
-- No worktrees — spawn CLI in CWD given by request
-- `--dangerously-skip-permissions` mode (HITL via `useInterrupt` is v0.2)
-- Single concurrent session
+| Tool | Version | Install |
+|---|---|---|
+| [Bun](https://bun.sh) | ≥ 1.1.0 | `curl -fsSL https://bun.sh/install \| bash` |
+| Node.js | ≥ 20 (for Playwright tooling) | use your usual toolchain |
+| `claude` CLI | ≥ 2.x | `npm i -g @anthropic-ai/claude-code` (or follow upstream) |
+| Chromium (Playwright) | latest | `bunx playwright install chromium` (run once) |
 
-## Out of scope v0.1
+The `claude` CLI must be authenticated for your account before
+`agent-shell` can drive a real Claude Code session. Verify with
+`claude --version`.
 
-- Multi-CLI adapters (Codex, Gemini, OpenCode) → v0.2
-- Approval cards / HITL → v0.2
-- Worktree management → v0.2
-- Multi-session → v0.2
-- Any change to VK itself
-
-## Branch / workflow
-
-- Feature branch: `feature/agent-shell-poc` (this)
-- Each implementation issue → own VK workspace via `workspace-orchestrate`
-- Each issue: task-implement → dev-review-loop → merge to `feature/agent-shell-poc`
-- `feature/agent-shell-poc` does NOT merge to `main` until POC is reviewed and approved
-
-## Sources of truth
-
-- Spec: `.holicode/specs/` (epic + stories + technical-design once spec-workflow runs)
-- Research basis: `docs/research/chat-rendering-layer-spike.md`, `docs/research/area-d-session-chat.md`
-
-## Getting Started (T1 scaffold)
-
-Prerequisites: [Bun](https://bun.sh) ≥ 1.1.0 (`curl -fsSL https://bun.sh/install | bash`).
+## Install
 
 ```bash
 cd experiments/agent-shell
 bun install
+```
+
+## Dev
+
+```bash
 bun run dev
 ```
 
-This starts:
+Starts:
 
-- **Backend** (Hono on Bun) at `http://localhost:5181`
+- **Backend** (Hono on Bun, `--hot`) at `http://localhost:5181`
 - **Frontend** (Vite + React) at `http://localhost:5180`
 
-Open <http://localhost:5180> — the page calls `GET /api/health` (proxied
-through Vite to the backend) and renders the result inline.
+Open <http://localhost:5180> — the page calls `GET /api/health`
+(proxied through Vite to the backend) and renders the result inline.
+The Composer creates / binds a session against `VITE_AGENT_SHELL_CWD`
+(default `process.cwd()` for the Vite dev server) on first message.
 
 ### Useful scripts
 
@@ -70,31 +76,160 @@ through Vite to the backend) and renders the result inline.
 |---|---|
 | `bun run dev` | Run server (`--hot`) and Vite concurrently |
 | `bun run check` | TS strict type-check (server + web) |
-| `bun run lint` | ESLint (flat config) over `**/*.{ts,tsx}` |
+| `bun run lint` | ESLint flat config over `**/*.{ts,tsx}` |
+| `bun run test` | Unit tests (`bun test test/*.test.ts`) |
+| `bun run test:e2e` | Playwright E2E (auto-installs Chromium on first run) |
 | `bun run build:web` | Production build of the frontend |
+| `bun run report:loc` | Print TS+TSX SLOC per top-level dir (comparison metric, never fails) |
 
-### Environment overrides
+### Environment variables
 
-| Var | Default |
-|---|---|
-| `AGENT_SHELL_BACKEND_PORT` | `5181` |
-| `AGENT_SHELL_FRONTEND_PORT` | `5180` |
+| Var | Default | Purpose |
+|---|---|---|
+| `AGENT_SHELL_BACKEND_PORT` | `5181` | Hono listen port |
+| `AGENT_SHELL_FRONTEND_PORT` | `5180` | Vite dev port |
+| `AGENT_SHELL_SESSION_DIR` | `<repo>/.sessions` | JSONL log directory |
+| `CLAUDE_BIN` | `claude` | Path to the Claude Code binary |
+| `CLAUDE_MODEL` | _(unset → CLI default)_ | Model id passed via `--model` |
+| `AGENT_SHELL_MOCK_FIXTURE` | _(unset)_ | Fixture path for `spawnFromFixture` (T7 mock spawner). When set, the backend replays the JSONL fixture instead of spawning `claude`. |
+| `AGENT_SHELL_MOCK_DELAY_MS` | `0` | Per-line replay delay for `spawnFromFixture`; positive values pace the fixture so cancel-mid-turn E2E variants have a real window. |
+| `VITE_AGENT_SHELL_CWD` | _(unset; required when no `sessionId` prop)_ | Frontend default `cwd` used when the hook creates a session itself. |
 
-### Layout
+## Test
+
+```bash
+# Unit tests (parser, reducer, agui emitter, sessions, sse):
+bun run test
+
+# Playwright E2E (one-time Chromium install bundled into pretest hook):
+bun run test:e2e
+```
+
+The E2E suite runs against a mocked stream-json fixture, so it doesn't
+require the real `claude` CLI. The mock spawner is gated by
+`AGENT_SHELL_MOCK_FIXTURE` so an accidental run against the live CLI is
+impossible.
+
+### Fixture regeneration
+
+To refresh a fixture against the real CLI:
+
+```bash
+claude --print --verbose \
+  --output-format=stream-json \
+  --include-partial-messages \
+  --dangerously-skip-permissions \
+  "<prompt>" > test/fixtures/<name>.jsonl
+```
+
+Sanitize before committing — strip session-specific paths, machine
+identifiers, and any tool-result content that includes private data.
+
+## Layout
 
 ```
 experiments/agent-shell/
-├── server/         # Hono on Bun (port 5181)
-├── web/            # React + Vite (port 5180)
-├── shared/         # Cross-cutting types (AG-UI placeholder; T3 fills it)
-├── package.json    # Bun workspace
+├── README.md
+├── package.json              # Bun workspace
 ├── tsconfig.{base,server,web}.json
 ├── eslint.config.js
 ├── vite.config.ts
-└── README.md
+├── playwright.config.ts
+├── server/                   # Hono on Bun (port 5181)
+│   ├── main.ts               # Bun entry; starts Hono
+│   ├── routes.ts             # HTTP + SSE routes
+│   ├── sessions.ts           # in-memory session map (single-session v0.1)
+│   ├── spawn.ts              # Bun.spawn wrapper + fixture mock
+│   ├── parser.ts             # stream-json line parser
+│   ├── agui.ts               # parser output → AG-UI events
+│   ├── sse.ts                # Hono streamSSE bridge
+│   ├── log.ts                # JSONL append-only log
+│   └── env.ts                # env var typing + defaults
+├── web/                      # React + Vite (port 5180)
+│   ├── App.tsx, main.tsx, index.html, style.css
+│   ├── runtime/
+│   │   ├── useAgentShellRuntime.ts   # SSE consumer + ExternalStoreRuntime
+│   │   ├── reducer.ts                # AG-UI events → ThreadMessage[]
+│   │   └── types.ts                  # ordered-parts state model
+│   └── components/
+│       ├── MessageList.tsx, Composer.tsx
+│       ├── ToolCard.tsx, ThinkingDetails.tsx
+├── shared/
+│   └── agui-types.ts         # AG-UI event types shared by server + web
+├── scripts/
+│   └── loc-measure.ts        # `bun run report:loc`
+├── test/                     # bun test + Playwright
+│   ├── *.test.ts             # unit tests
+│   ├── e2e/                  # Playwright specs + helpers
+│   └── fixtures/             # stream-json JSONL fixtures
+└── docs/
+    └── side-by-side.md       # VK ↔ agent-shell comparison runbook
 ```
 
-Note on ESLint config: ESLint 10 (Feb 2026) removed legacy `.eslintrc.*`,
-so this scaffold uses the flat-config equivalent (`eslint.config.js`)
-rather than the `.eslintrc.cjs` named in the original T1 spec. The
-acceptance criterion (`bun run lint` passes) is unchanged.
+`server/` and `web/` share only `shared/agui-types.ts` (pure TS types,
+no runtime dependency). Vite builds `web/` only; Bun runs `server/`
+directly (no bundle step in v0.1).
+
+## Recovery contract
+
+Two cleanup endpoints with intentionally different semantics:
+
+- `POST /api/sessions/:id/cancel` — stops the **in-flight turn**. The
+  emitter marks the turn `cancelled`; the session itself stays bound
+  and can accept the next message immediately.
+- `DELETE /api/sessions/:id` — releases the **session slot** entirely.
+  Use this when the user wants a fresh session (the Composer's "new
+  session" affordance does this), or when the session got stuck.
+
+Cancel does NOT free the slot — that's deliberate, so a user can cancel
+a long-running turn and immediately ask a follow-up without paying for
+a fresh `claude` cold start.
+
+## Writing E2E tests
+
+A few non-obvious things, captured here so future contributors don't
+relearn them:
+
+1. **Pin selectors past the `__optimistic__…` placeholder**.
+   `useExternalStoreRuntime` inserts a placeholder assistant message
+   whenever `isRunning && lastMessage.role !== 'assistant'`. Cancel
+   against that placeholder is a no-op. E2E specs key off
+   `[data-message-role="assistant"]:not([data-message-id^="__optimistic"])`
+   and wait for the streaming `.thinking` content (or a real text
+   delta) before asserting.
+2. **Always call `cleanBackend(request, baseURL)`** at the start of
+   each spec. The backend is single-session in-memory; without an
+   explicit `DELETE /api/sessions/:id`, the previous spec's session
+   leaks into the next. Helper lives at `test/e2e/_helpers.ts`.
+3. **Suppress `409` console noise from React.StrictMode** via
+   `isExpected409Noise()` in the helpers. StrictMode double-invokes
+   effects in dev, and the second `POST /api/sessions` deterministically
+   gets a `409 already_active`. The helper filters that single noise
+   pattern; real 409s still surface. (Tracked as **VIB-109**: an
+   in-flight POST guard in `useAgentShellRuntime.ts` is the proposed
+   v0.2 fix.)
+
+## Side-by-side comparison
+
+[`docs/side-by-side.md`](docs/side-by-side.md) is a fillable runbook
+for running agent-shell next to Vibe Kanban on the same Claude Code
+session, with an assessment grid plus a "value density" LOC comparison
+row. It's the headline T8 deliverable; walk through it before
+approving v0.1.
+
+## Spec source-of-truth
+
+- Epic + stories + technical design + per-task specs:
+  [`.holicode/specs/agent-shell/`](../../.holicode/specs/agent-shell/)
+- Research basis:
+  [`docs/research/chat-rendering-layer-spike.md`](../../docs/research/chat-rendering-layer-spike.md),
+  [`docs/research/area-d-session-chat.md`](../../docs/research/area-d-session-chat.md)
+
+## Branch workflow
+
+- Feature branch: `feature/agent-shell-poc`. Each implementation issue
+  ran in its own VK workspace via
+  `mcp__vibe_kanban__start_workspace_session`, with the branch named
+  `vk/<id>-<slug>` and a PR back to `feature/agent-shell-poc`.
+- `feature/agent-shell-poc` does NOT merge to `main` until v0.1 is
+  reviewed and approved by the user (per VIB-98 acceptance).

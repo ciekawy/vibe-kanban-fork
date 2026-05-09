@@ -1,0 +1,38 @@
+{
+  "name": "agent-shell",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal TypeScript PoC: spawn AI coding CLI + render conversation in chat UI (VK-alternative experiment).",
+  "scripts": {
+    "dev": "concurrently -n server,web -c green,cyan \"bun run dev:server\" \"bun run dev:web\"",
+    "dev:server": "bun --hot run server/main.ts",
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "preview:web": "vite preview",
+    "check": "bun run check:server && bun run check:web",
+    "check:server": "tsc --noEmit -p tsconfig.server.json",
+    "check:web": "tsc --noEmit -p tsconfig.web.json",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "hono": "^4.12.18",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "bun-types": "^1.3.13",
+    "concurrently": "^9.2.1",
+    "eslint": "^10.3.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.2",
+    "globals": "^17.6.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.59.2",
+    "vite": "^8.0.11"
+  }
+}

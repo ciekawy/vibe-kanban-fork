@@ -45,3 +45,56 @@ Minimal TypeScript POC that mirrors Vibe Kanban's core value (spawn AI coding CL
 
 - Spec: `.holicode/specs/` (epic + stories + technical-design once spec-workflow runs)
 - Research basis: `docs/research/chat-rendering-layer-spike.md`, `docs/research/area-d-session-chat.md`
+
+## Getting Started (T1 scaffold)
+
+Prerequisites: [Bun](https://bun.sh) ≥ 1.1.0 (`curl -fsSL https://bun.sh/install | bash`).
+
+```bash
+cd experiments/agent-shell
+bun install
+bun run dev
+```
+
+This starts:
+
+- **Backend** (Hono on Bun) at `http://localhost:5181`
+- **Frontend** (Vite + React) at `http://localhost:5180`
+
+Open <http://localhost:5180> — the page calls `GET /api/health` (proxied
+through Vite to the backend) and renders the result inline.
+
+### Useful scripts
+
+| Command | Purpose |
+|---|---|
+| `bun run dev` | Run server (`--hot`) and Vite concurrently |
+| `bun run check` | TS strict type-check (server + web) |
+| `bun run lint` | ESLint (flat config) over `**/*.{ts,tsx}` |
+| `bun run build:web` | Production build of the frontend |
+
+### Environment overrides
+
+| Var | Default |
+|---|---|
+| `AGENT_SHELL_BACKEND_PORT` | `5181` |
+| `AGENT_SHELL_FRONTEND_PORT` | `5180` |
+
+### Layout
+
+```
+experiments/agent-shell/
+├── server/         # Hono on Bun (port 5181)
+├── web/            # React + Vite (port 5180)
+├── shared/         # Cross-cutting types (AG-UI placeholder; T3 fills it)
+├── package.json    # Bun workspace
+├── tsconfig.{base,server,web}.json
+├── eslint.config.js
+├── vite.config.ts
+└── README.md
+```
+
+Note on ESLint config: ESLint 10 (Feb 2026) removed legacy `.eslintrc.*`,
+so this scaffold uses the flat-config equivalent (`eslint.config.js`)
+rather than the `.eslintrc.cjs` named in the original T1 spec. The
+acceptance criterion (`bun run lint` passes) is unchanged.

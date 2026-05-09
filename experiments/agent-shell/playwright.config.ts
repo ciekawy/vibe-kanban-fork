@@ -131,7 +131,7 @@ export default defineConfig({
         {
           name: 'mock-success',
           testMatch:
-            /(basic-turn|cancel|cwd-resolution|activity-indicator|session-restore)\.spec\.ts/,
+            /(basic-turn|cancel|cwd-resolution|activity-indicator|session-restore|mobile-responsive)\.spec\.ts/,
           use: {
             baseURL: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
             browserName: 'chromium',

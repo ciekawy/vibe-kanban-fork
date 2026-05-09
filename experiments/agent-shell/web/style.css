@@ -4,6 +4,13 @@
   font-size: 16px;
 }
 
+/* VIB-121 — border-box everywhere so percentages account for padding,
+ * which keeps the shell padding from forcing horizontal overflow at
+ * narrow viewports. */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
   background: #0b0d12;
@@ -18,6 +25,10 @@ body {
   margin: 0 auto;
   padding: 0 1rem 1rem;
   min-height: 100vh;
+  /* VIB-121 — allow descendants to shrink below their content size so a
+   * long token (UUID, URL, code line) cannot force the shell wider than
+   * the viewport. */
+  min-width: 0;
 }
 
 .shell-header {
@@ -27,13 +38,24 @@ body {
   gap: 1rem;
   padding: 1rem 0 0.75rem;
   border-bottom: 1px solid #2a2f3a;
+  /* VIB-121 — wrap title + session-info onto two rows on narrow viewports
+   * (handled by the explicit @media block below; this just enables it). */
+  flex-wrap: wrap;
 }
 .shell-title { font-size: 1.1rem; margin: 0; }
-.shell-session { color: #9aa0a6; font-size: 0.85rem; }
+.shell-session {
+  color: #9aa0a6;
+  font-size: 0.85rem;
+  /* VIB-121 — let the long session UUID break inside the code element so
+   * it never forces horizontal overflow on narrow viewports. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .shell-session code {
   background: #1a1f2b;
   padding: 0.1rem 0.35rem;
   border-radius: 4px;
+  word-break: break-all;
 }
 .shell-running {
   margin-left: 0.5rem;
@@ -71,9 +93,13 @@ body {
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
+  /* VIB-121 — allow the input to shrink below its placeholder width on
+   * narrow viewports so the row never forces horizontal page scroll. */
+  flex-wrap: wrap;
 }
 .cwd-banner-input {
-  flex: 1;
+  flex: 1 1 12rem;
+  min-width: 0;
   padding: 0.4rem 0.6rem;
   background: #0b0d12;
   color: #e6e7ea;
@@ -121,6 +147,9 @@ body {
   flex: 1;
   display: flex;
   min-height: 0;
+  /* VIB-121 — flex children default to min-width:auto, which lets a long
+   * code line in a bubble force the thread (and the page) wider. */
+  min-width: 0;
 }
 .thread-viewport {
   flex: 1;
@@ -129,6 +158,7 @@ body {
   flex-direction: column;
   gap: 0.75rem;
   padding: 1rem 0.25rem;
+  min-width: 0;
 }
 .thread-empty {
   color: #6a7280;
@@ -139,12 +169,20 @@ body {
 .bubble {
   display: flex;
   max-width: 100%;
+  /* VIB-121 — same min-width:0 reasoning as .thread; without it, a long
+   * `<pre>` line inside the bubble body grows the bubble past 100% of
+   * the viewport even with overflow-x:auto on the pre. */
+  min-width: 0;
 }
 .bubble-body {
   padding: 0.6rem 0.85rem;
   border-radius: 10px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  /* VIB-121 — same rationale; combined with .bubble's min-width:0 this
+   * lets the bubble shrink so child <pre> blocks scroll horizontally
+   * inside the bubble rather than overflowing the page. */
+  min-width: 0;
 }
 .bubble-body p { margin: 0.25rem 0; }
 .bubble-body pre {
@@ -154,12 +192,18 @@ body {
   padding: 0.5rem;
   overflow-x: auto;
   font-size: 0.85rem;
+  /* VIB-121 — bound the pre to the bubble width so long code lines
+   * scroll horizontally inside the pre, not the page. */
+  max-width: 100%;
 }
 .bubble-body code {
   background: #1a1f2b;
   padding: 0.05rem 0.3rem;
   border-radius: 4px;
   font-size: 0.9em;
+  /* VIB-121 — long inline code (file paths, URLs) wraps inside the
+   * bubble instead of forcing the bubble wider. */
+  overflow-wrap: anywhere;
 }
 .bubble-body pre code { background: transparent; padding: 0; }
 
@@ -281,9 +325,15 @@ body {
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
+  /* VIB-121 — allow Send (and Stop, when running) to wrap below the
+   * textarea on very narrow viewports rather than forcing horizontal
+   * page scroll. Send keeps its existing right-of-textarea placement
+   * (VIB-122 will handle in-icon restructure). */
+  flex-wrap: wrap;
 }
 .composer-input {
-  flex: 1;
+  flex: 1 1 14rem;
+  min-width: 0;
   resize: vertical;
   min-height: 3rem;
   padding: 0.5rem 0.6rem;
@@ -368,6 +418,12 @@ body {
   opacity: 0;
   overflow: hidden;
   transition: opacity 120ms ease-out, height 120ms ease-out;
+  /* VIB-121 — exempt from the global border-box reset: the fixed
+   * `height: 1.4rem` in the .visible rule was authored against
+   * content-box, so under border-box the 0.7rem of vertical padding
+   * would eat the row and clip the "Agent is thinking…" text. Keeping
+   * content-box here preserves the pre-VIB-121 visual exactly. */
+  box-sizing: content-box;
 }
 .thinking-indicator.visible {
   height: 1.4rem;
@@ -398,5 +454,41 @@ body {
   .thinking-indicator-dots span {
     animation: none;
     opacity: 0.7;
+  }
+}
+
+/* VIB-121 — narrow-viewport adjustments. Desktop layout (≥640px) is
+ * unchanged; below 640px the header wraps onto two rows, the cwd-banner
+ * row stacks (input above button), the user bubble can use more of the
+ * available width, and the shell padding tightens so the composer/banner
+ * still feels comfortably edge-aware. The 640px breakpoint keeps tablets
+ * and laptops on the existing desktop layout (the AC requires unchanged
+ * layout at ≥1024px). */
+@media (max-width: 640px) {
+  .shell {
+    padding: 0 0.6rem 0.6rem;
+  }
+  .shell-header {
+    /* The session-info wraps below the title with a tighter gap. */
+    gap: 0.25rem 1rem;
+  }
+  .shell-session {
+    /* Take the full row below the title so the UUID has room to wrap. */
+    width: 100%;
+  }
+  .cwd-banner-row {
+    /* Stack the input above the "Use this cwd" button so the button is
+     * always reachable without horizontal scrolling. */
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cwd-banner-btn {
+    /* Match the input's width when stacked. */
+    width: 100%;
+  }
+  .bubble-user .bubble-body {
+    /* Narrow viewports get more of the row width for legibility; desktop
+     * keeps the existing 80% cap (set on the base rule below). */
+    max-width: 92%;
   }
 }

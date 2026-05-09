@@ -97,7 +97,8 @@ the error.
 | `bun run check` | TS strict type-check (server + web) |
 | `bun run lint` | ESLint flat config over `**/*.{ts,tsx}` |
 | `bun run test` | Unit tests (`bun test test/*.test.ts`) |
-| `bun run test:e2e` | Playwright E2E (auto-installs Chromium on first run) |
+| `bun run test:e2e` | Playwright E2E — mocked stream-json fixture, offline (auto-installs Chromium on first run) |
+| `bun run test:e2e:real` | Playwright E2E — opt-in smoke against the real `claude` CLI (VIB-112; see "Smoke testing against real Claude" below) |
 | `bun run build:web` | Production build of the frontend |
 | `bun run report:loc` | Print TS+TSX SLOC per top-level dir (comparison metric, never fails) |
 
@@ -128,6 +129,43 @@ The E2E suite runs against a mocked stream-json fixture, so it doesn't
 require the real `claude` CLI. The mock spawner is gated by
 `AGENT_SHELL_MOCK_FIXTURE` so an accidental run against the live CLI is
 impossible.
+
+### Smoke testing against real Claude
+
+The default E2E suite stays offline so CI is deterministic. To prove the
+stack actually round-trips a live `claude` invocation through the UI,
+there's an opt-in smoke spec
+([`test/e2e/real-claude-smoke.spec.ts`](test/e2e/real-claude-smoke.spec.ts),
+VIB-112):
+
+```bash
+bun run test:e2e:real
+# equivalent to:
+# AGENT_SHELL_E2E_REAL_CLAUDE=1 playwright test --project=mock-real
+```
+
+Requirements:
+
+- `claude` (or `$CLAUDE_BIN`) on PATH and authenticated. The spec
+  self-skips with a clear reason if the binary is missing.
+- Network access to Anthropic's API and a non-rate-limited account.
+
+Outputs (gitignored under `experiments/agent-shell/`):
+
+- `playwright-report/index.html` — HTML report with the trace and
+  attached `session.jsonl` for the run. Open it after the smoke
+  finishes to scrub through the UI state per step.
+- `test-results/<test-folder>/trace.zip` — Playwright trace (also
+  linked from the HTML report). Replay with
+  `bunx playwright show-trace test-results/<test-folder>/trace.zip`.
+- `.sessions/<session-id>.jsonl` — append-only AG-UI tape captured by
+  the backend during the run. The spec attaches a copy to the report
+  so you don't need to chase the on-disk path.
+
+`AGENT_SHELL_E2E_REAL_CLAUDE=1` swaps the mocked webServers for a
+real-Claude-capable backend on ports `:5380/:5381`; the offline fixture
+suite and its servers do not start in this mode (see
+`playwright.config.ts`).
 
 ### Fixture regeneration
 

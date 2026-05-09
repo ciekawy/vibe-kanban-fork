@@ -1,18 +1,81 @@
 import { defineConfig } from '@playwright/test';
 
-// Two webServers run in parallel on disjoint port pairs:
-//   :5180/:5181 → success fixture (basic-turn + cancel specs).
-//                 50ms per-line pacing so cancel has a real mid-stream window.
-//   :5280/:5281 → error fixture (recovery spec). Default (0ms) pacing so the
-//                 error result lands fast and the recovery flow can move on.
-// Each project pins to its server via baseURL so tests can `goto('/')`.
+// Three webServer modes, mutually exclusive at process level:
+//   default (no env)               → :5180/:5181 success-fixture +
+//                                     :5280/:5281 error-fixture for the
+//                                     mocked offline suite (basic-turn,
+//                                     cancel, recovery, cwd-resolution).
+//   AGENT_SHELL_E2E_REAL_CLAUDE=1  → :5380/:5381 only, no fixture, real
+//                                     `claude` binary. Used by the opt-in
+//                                     smoke spec (VIB-112).
+//
+// We don't try to run all three at once: Playwright spawns every
+// webServer entry regardless of which `--project` filter the run uses,
+// so combining real + mocked would needlessly start a real-CLI-capable
+// backend on every CI run. Splitting via env keeps the default offline
+// path deterministic and the smoke path opt-in.
 
 const SUCCESS_FRONTEND_PORT = 5180;
 const SUCCESS_BACKEND_PORT = 5181;
 const ERROR_FRONTEND_PORT = 5280;
 const ERROR_BACKEND_PORT = 5281;
+const REAL_FRONTEND_PORT = 5380;
+const REAL_BACKEND_PORT = 5381;
 
 const reuseExistingServer = !process.env.CI;
+
+const RUN_REAL = !!process.env.AGENT_SHELL_E2E_REAL_CLAUDE;
+
+const successServer = {
+  command: 'bun run dev',
+  url: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
+  reuseExistingServer,
+  timeout: 60_000,
+  env: {
+    AGENT_SHELL_FRONTEND_PORT: String(SUCCESS_FRONTEND_PORT),
+    AGENT_SHELL_BACKEND_PORT: String(SUCCESS_BACKEND_PORT),
+    AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-with-tool.jsonl',
+    // 200ms × 17 fixture lines ≈ 3.4s run — under the 5s basic-turn
+    // budget and gives the cancel test ~3s of real mid-stream window
+    // (the first AG-UI assistant event lands ~600ms in once the
+    // emitter reaches the thinking content_block_start, so 200ms+
+    // pacing reliably puts cancel mid-stream rather than mid-init).
+    AGENT_SHELL_MOCK_DELAY_MS: '200',
+    VITE_AGENT_SHELL_CWD: '/tmp',
+  },
+};
+
+const errorServer = {
+  command: 'bun run dev',
+  url: `http://localhost:${ERROR_FRONTEND_PORT}`,
+  reuseExistingServer,
+  timeout: 60_000,
+  env: {
+    AGENT_SHELL_FRONTEND_PORT: String(ERROR_FRONTEND_PORT),
+    AGENT_SHELL_BACKEND_PORT: String(ERROR_BACKEND_PORT),
+    AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-error.jsonl',
+    VITE_AGENT_SHELL_CWD: '/tmp',
+  },
+};
+
+// VIB-112: real-Claude smoke. No `AGENT_SHELL_MOCK_FIXTURE` so the spawn
+// falls through to `spawnRealClaude`. `VITE_AGENT_SHELL_CWD` defaults to
+// `/tmp` so the page mounts a session immediately and Send is enabled
+// (URL-query `?cwd=` would also work but is not exercised here).
+const realServer = {
+  command: 'bun run dev',
+  url: `http://localhost:${REAL_FRONTEND_PORT}`,
+  reuseExistingServer,
+  timeout: 60_000,
+  env: {
+    AGENT_SHELL_FRONTEND_PORT: String(REAL_FRONTEND_PORT),
+    AGENT_SHELL_BACKEND_PORT: String(REAL_BACKEND_PORT),
+    VITE_AGENT_SHELL_CWD: '/tmp',
+    // Operators can override CLAUDE_BIN / CLAUDE_MODEL via the calling
+    // environment; we don't pin a model here so the user's installed
+    // CLI default applies.
+  },
+};
 
 export default defineConfig({
   testDir: './test/e2e',
@@ -21,62 +84,54 @@ export default defineConfig({
   fullyParallel: false,
   retries: process.env.CI ? 1 : 0,
   workers: 1,
-  reporter: process.env.CI ? 'list' : 'list',
-
-  webServer: [
-    {
-      command: 'bun run dev',
-      url: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
-      reuseExistingServer,
-      timeout: 60_000,
-      env: {
-        AGENT_SHELL_FRONTEND_PORT: String(SUCCESS_FRONTEND_PORT),
-        AGENT_SHELL_BACKEND_PORT: String(SUCCESS_BACKEND_PORT),
-        AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-with-tool.jsonl',
-        // 200ms × 17 fixture lines ≈ 3.4s run — under the 5s basic-turn
-        // budget and gives the cancel test ~3s of real mid-stream window
-        // (the first AG-UI assistant event lands ~600ms in once the
-        // emitter reaches the thinking content_block_start, so 200ms+
-        // pacing reliably puts cancel mid-stream rather than mid-init).
-        AGENT_SHELL_MOCK_DELAY_MS: '200',
-        VITE_AGENT_SHELL_CWD: '/tmp',
-      },
-    },
-    {
-      command: 'bun run dev',
-      url: `http://localhost:${ERROR_FRONTEND_PORT}`,
-      reuseExistingServer,
-      timeout: 60_000,
-      env: {
-        AGENT_SHELL_FRONTEND_PORT: String(ERROR_FRONTEND_PORT),
-        AGENT_SHELL_BACKEND_PORT: String(ERROR_BACKEND_PORT),
-        AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-error.jsonl',
-        VITE_AGENT_SHELL_CWD: '/tmp',
-      },
-    },
+  // Always emit the HTML report alongside the list reporter — the smoke
+  // spec attaches the session JSONL to the report via testInfo.attach,
+  // so the report is the canonical reviewable artifact. `open: 'never'`
+  // keeps `bun run test:e2e` non-interactive on dev machines.
+  reporter: [
+    ['list'],
+    ['html', { outputFolder: 'playwright-report', open: 'never' }],
   ],
 
-  projects: [
-    {
-      name: 'mock-success',
-      testMatch: /(basic-turn|cancel|cwd-resolution)\.spec\.ts/,
-      use: {
-        baseURL: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
-        browserName: 'chromium',
-        trace: 'retain-on-failure',
-      },
-    },
-    // (Both projects use `trace: retain-on-failure` so any future failure
-    // ships a trace.zip under `test-results/<test>/trace.zip` for
-    // post-mortem replay via `playwright show-trace`.)
-    {
-      name: 'mock-error',
-      testMatch: /recovery\.spec\.ts/,
-      use: {
-        baseURL: `http://localhost:${ERROR_FRONTEND_PORT}`,
-        browserName: 'chromium',
-        trace: 'retain-on-failure',
-      },
-    },
-  ],
+  webServer: RUN_REAL ? [realServer] : [successServer, errorServer],
+
+  projects: RUN_REAL
+    ? [
+        {
+          name: 'mock-real',
+          testMatch: /real-claude-smoke\.spec\.ts/,
+          use: {
+            baseURL: `http://localhost:${REAL_FRONTEND_PORT}`,
+            browserName: 'chromium',
+            // Trace ON (not retain-on-failure) so a green run is also
+            // scrubbable post-hoc — the smoke is a verification artifact,
+            // not a CI gate.
+            trace: 'on',
+          },
+        },
+      ]
+    : [
+        {
+          name: 'mock-success',
+          testMatch: /(basic-turn|cancel|cwd-resolution)\.spec\.ts/,
+          use: {
+            baseURL: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
+            browserName: 'chromium',
+            trace: 'retain-on-failure',
+          },
+        },
+        // (Both mocked projects use `trace: retain-on-failure` so any
+        // future failure ships a trace.zip under
+        // `test-results/<test>/trace.zip` for post-mortem replay via
+        // `playwright show-trace`.)
+        {
+          name: 'mock-error',
+          testMatch: /recovery\.spec\.ts/,
+          use: {
+            baseURL: `http://localhost:${ERROR_FRONTEND_PORT}`,
+            browserName: 'chromium',
+            trace: 'retain-on-failure',
+          },
+        },
+      ],
 });

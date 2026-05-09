@@ -65,6 +65,25 @@ working directory for the full resolution order. For this walkthrough
 either path is fine — pick whichever matches how you start the dev
 server.
 
+#### Optional pre-flight: real-Claude smoke
+
+Before running the walkthrough, you can ask agent-shell to verify
+end-to-end that a real Claude turn round-trips through the UI:
+
+```bash
+bun run test:e2e:real
+# then open: experiments/agent-shell/playwright-report/index.html
+```
+
+The smoke spec drives a single short prompt, asserts the user bubble
+lands, the assistant text streams in, and the run terminates — and
+attaches the captured `.sessions/<id>.jsonl` to the HTML report so you
+can scrub through the AG-UI tape without re-driving the demo. See
+README §Smoke testing against real Claude for the full requirements
+(authenticated `claude` CLI on PATH; not-rate-limited account). It's
+optional for the walkthrough but a fast confidence check before
+spending 20 minutes on the side-by-side itself.
+
 ## Procedure
 
 1. Pick a representative prompt that exercises text + tools +

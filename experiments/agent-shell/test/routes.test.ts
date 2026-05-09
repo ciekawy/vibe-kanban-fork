@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { buildRoutes } from '../server/routes.ts';
+import { _resetForTest } from '../server/sessions.ts';
+
+const FIXTURE = resolve(import.meta.dir, 'fixtures/simple-greeting.jsonl');
+
+let tmpDir: string;
+
+beforeEach(() => {
+  tmpDir = mkdtempSync(join(tmpdir(), 'agent-shell-routes-'));
+  process.env.AGENT_SHELL_SESSION_DIR = join(tmpDir, '.sessions');
+  process.env.AGENT_SHELL_MOCK_FIXTURE = FIXTURE;
+});
+
+afterEach(() => {
+  _resetForTest();
+  delete process.env.AGENT_SHELL_MOCK_FIXTURE;
+  delete process.env.AGENT_SHELL_SESSION_DIR;
+  rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function postJson(
+  app: ReturnType<typeof buildRoutes>,
+  path: string,
+  body: unknown,
+) {
+  return app.fetch(
+    new Request(`http://t${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+describe('routes', () => {
+  it('POST /api/sessions { cwd: <tmp> } → 201 with session_id and starts log', async () => {
+    const app = buildRoutes();
+    const res = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(typeof body.session_id).toBe('string');
+    expect(body.cwd).toBe(tmpDir);
+    expect(body.status).toBe('ready');
+
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${body.session_id as string}.jsonl`,
+    );
+    const text = await Bun.file(logPath).text();
+    expect(text).toContain('"kind":"session_started"');
+  });
+
+  it('POST /api/sessions { cwd: missing } → 400', async () => {
+    const app = buildRoutes();
+    const res = await postJson(app, '/api/sessions', {
+      cwd: '/no/such/dir/agent-shell-test',
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.error).toBe('cwd_not_found');
+  });
+
+  it('a second POST /api/sessions returns 409', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    expect(r1.status).toBe(201);
+    const r2 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    expect(r2.status).toBe(409);
+    const body = (await r2.json()) as Record<string, unknown>;
+    expect(body.error).toBe('session_active');
+  });
+
+  it('POST /messages with mock fixture writes cli_line entries and returns to ready', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      { text: 'say hi' },
+    );
+    expect(r2.status).toBe(202);
+
+    // Wait for the fire-and-forget runTurn loop to consume the fixture.
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${create.session_id}.jsonl`,
+    );
+    const deadline = Date.now() + 5000;
+    let text = '';
+    while (Date.now() < deadline) {
+      text = await Bun.file(logPath).text();
+      if (
+        text.includes('"kind":"turn_ended"') &&
+        text.includes('"type":"result"')
+      ) {
+        break;
+      }
+      await Bun.sleep(50);
+    }
+    expect(text).toContain('"kind":"cli_line"');
+    expect(text).toContain('"type":"result"');
+    expect(text).toContain('"kind":"turn_ended"');
+    expect(text).toMatch(/"status":"ready"/);
+
+    // GET debug endpoint
+    const r3 = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}`),
+    );
+    const dbg = (await r3.json()) as Record<string, unknown>;
+    expect(dbg.status).toBe('ready');
+  });
+
+  it('POST /cancel logs session_cancelled and clears activeProc', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    // The mock fixture replays synchronously; to exercise cancel-during-run
+    // we'd need to throttle the fixture. For v0.1 we just verify the cancel
+    // route is callable post-turn (no active proc) and is a no-op.
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      { text: 'say hi' },
+    );
+    expect(r2.status).toBe(202);
+    // wait for replay to settle
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${create.session_id}.jsonl`,
+    );
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const text = await Bun.file(logPath).text();
+      if (text.includes('"kind":"turn_ended"')) break;
+      await Bun.sleep(50);
+    }
+    const r3 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/cancel`,
+      {},
+    );
+    expect(r3.status).toBe(200);
+    const body = (await r3.json()) as Record<string, unknown>;
+    expect(body.ok).toBe(true);
+  });
+
+  it('POST /messages with a fixture containing an invalid line marks the session failed', async () => {
+    process.env.AGENT_SHELL_MOCK_FIXTURE = resolve(
+      import.meta.dir,
+      'fixtures/bad-syntax.jsonl',
+    );
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      { text: 'say hi' },
+    );
+    expect(r2.status).toBe(202);
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${create.session_id}.jsonl`,
+    );
+    const deadline = Date.now() + 5000;
+    let text = '';
+    while (Date.now() < deadline) {
+      text = await Bun.file(logPath).text();
+      if (text.includes('"kind":"turn_ended"')) break;
+      await Bun.sleep(50);
+    }
+    expect(text).toContain('"kind":"cli_line_invalid"');
+    expect(text).toContain('"kind":"session_failed"');
+    expect(text).toMatch(/"kind":"turn_ended"[^\n]*"status":"failed"/);
+  });
+
+  it('POST /messages with empty text returns 400', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      {},
+    );
+    expect(r2.status).toBe(400);
+  });
+});

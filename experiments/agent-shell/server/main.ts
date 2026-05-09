@@ -1,11 +1,9 @@
-import { Hono } from 'hono';
 import { env } from './env.ts';
+import { buildRoutes } from './routes.ts';
+import { startIdleSweep } from './sessions.ts';
 
-const app = new Hono();
-
-app.get('/api/health', (c) =>
-  c.json({ ok: true, version: env.version }),
-);
+const app = buildRoutes();
+startIdleSweep();
 
 const server = Bun.serve({
   port: env.backendPort,
@@ -13,5 +11,6 @@ const server = Bun.serve({
 });
 
 console.log(
-  `[agent-shell] backend listening on http://localhost:${server.port}`,
+  `[agent-shell] backend listening on http://localhost:${server.port} ` +
+    `(session_dir=${env.sessionDir})`,
 );

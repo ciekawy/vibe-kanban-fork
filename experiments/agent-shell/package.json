@@ -17,7 +17,8 @@
     "check": "bun run check:server && bun run check:web",
     "check:server": "tsc --noEmit -p tsconfig.server.json",
     "check:web": "tsc --noEmit -p tsconfig.web.json",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "report:loc": "bun run scripts/loc-measure.ts"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.14.0",

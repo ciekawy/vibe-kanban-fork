@@ -2,7 +2,7 @@
 mb_meta:
   projectID: "vibe-kanban-fork"
   version: "0.1.0"
-  lastUpdated: "2026-05-08"
+  lastUpdated: "2026-05-09"
   templateVersion: "1.1"
   fileType: "activeContext"
 ---
@@ -10,21 +10,18 @@ mb_meta:
 # Vibe Kanban (ciekawy fork) - Active Context
 
 ## Current Focus
-**agent-shell POC (VIB-98) — planning complete, awaiting implementation
-dispatch authorization.** spec-workflow ran end-to-end on this branch
-(`vk/3162-vib-98-spec-work`, child of `feature/agent-shell-poc`):
-business → functional → technical design → implementation plan are all
-checked in under `.holicode/specs/agent-shell/`. Eight sub-issues
-(VIB-99…VIB-106) created under VIB-98 in the Vibe Kanban tracker, with
-blocking relationships matching the dependency DAG. **Do not dispatch
-implementation tasks yet** — the user reviews the spec first; orchestrator
-session then dispatches T1 (VIB-99) as the first independent VK workspace
-via `mcp__vibe_kanban__start_workspace_session`.
+**agent-shell POC (VIB-98) — v0.1 implementation complete on
+`feature/agent-shell-poc`.** T1–T8 (VIB-99…VIB-106) plus the docs
+catch-up VIB-107 are all merged. T8 (this session) lands the expanded
+README, the `docs/side-by-side.md` runbook, and the `report:loc`
+script (LOC reported as a comparison metric, not a gate — TD §11).
+**Awaiting user walkthrough of `experiments/agent-shell/docs/side-by-side.md`**
+before approving the merge of `feature/agent-shell-poc` into `main`.
 
 ### Priority Tasks
-- [VIB-98] **agent-shell POC** — planning complete; T1 (VIB-99)
-  ready to dispatch as the first implementation workspace once user
-  authorizes.
+- [VIB-98] **agent-shell v0.1 walkthrough + merge approval** —
+  user runs the side-by-side runbook against VK + agent-shell and
+  decides whether v0.1 is "useful enough" to merge to `main`.
 - [VIB-60] Own Release Pipeline under `ciekawy` scope (npm + GitHub
   Releases; Docker out of scope).
 - [VIB-61] Latest Model Support umbrella; decomposed into:
@@ -33,12 +30,12 @@ via `mcp__vibe_kanban__start_workspace_session`.
   - [VIB-63] OpenCode executor parity.
 
 ## Ready to Start
-- **VIB-99** (agent-shell T1: workspace setup) — dispatch as the next
-  VK workspace once the spec review approves; subsequent tasks
-  (VIB-100..VIB-106) follow the blocking DAG documented in
-  `.holicode/specs/agent-shell/03-implementation-plan.md`.
-- VIB-46 / VIB-60 / VIB-62 / VIB-63 remain on the queue but are not
-  blocking VIB-98.
+- **agent-shell v0.2 planning** — once the user signs off on v0.1,
+  promote the TD-FOLLOWUPs (1–11) and any walkthrough findings into
+  VK sub-issues under VIB-98.
+- **VIB-108** (backend session-replay completeness) — low-priority
+  follow-up filed during VIB-105; not blocking the v0.1 walkthrough.
+- VIB-46 / VIB-60 / VIB-62 / VIB-63 remain on the queue.
 
 ## Blockers
 - Open scoping questions (npm scope, Docker yes/no, OpenCode CoT scope) — see Open Questions.
@@ -46,6 +43,16 @@ via `mcp__vibe_kanban__start_workspace_session`.
 
 ## Recent Changes
 <!-- APPEND-ONLY — Add new entries at the top, format: [ISO_DATE ISSUE_ID] description -->
+- [2026-05-09 VIB-98 / VIB-106] **agent-shell v0.1 implementation
+  complete.** T1–T7 (VIB-99…VIB-105) + VIB-107 (TD/spec catch-up) +
+  VIB-106 (this T8: docs + side-by-side runbook + `report:loc`) all
+  merged into `feature/agent-shell-poc`. v0.1 SLOC: 4009 TS+TSX total
+  across 30 files (server 1320 / web 814 / shared 72 / test 1803);
+  production-only subtotal 2206. LOC posture is **comparison metric,
+  not a gate** (TD §11; user direction 2026-05-09; canonicalized in
+  VIB-107). Next: user walks through
+  `experiments/agent-shell/docs/side-by-side.md` and decides whether
+  v0.1 merges to `main`.
 - [2026-05-08 VIB-98] **agent-shell spec-workflow complete** in worktree
   `vk/3162-vib-98-spec-work` (child of `feature/agent-shell-poc`).
   Authored `.holicode/specs/agent-shell/{00-business-context.md,
@@ -67,14 +74,15 @@ via `mcp__vibe_kanban__start_workspace_session`.
 
 ## Immediate Next Steps
 <!-- APPEND-ONLY — Add new entries at the top -->
-1. **User reviews** `.holicode/specs/agent-shell/` (TD § trade-offs and
-   v0.1 scope are the most decision-heavy parts).
-2. Once approved, **dispatch VIB-99 (agent-shell T1)** as a fresh VK
-   workspace via `mcp__vibe_kanban__start_workspace_session`. Subsequent
-   tasks dispatch in DAG order: T2 → T3 → T4 → (T5 || T6) → T7 → T8.
-3. Each implementation issue: task-implement → dev-review-loop → merge
-   into `feature/agent-shell-poc` (NOT into `main` until v0.1 reviewed
-   and approved per VIB-98 description).
+1. **User runs the v0.1 walkthrough** at
+   `experiments/agent-shell/docs/side-by-side.md` (VK on default port,
+   agent-shell on 5180; same `CLAUDE_BIN`, same model, same `cwd`).
+   Fills the assessment grid and the LOC comparison rows.
+2. If "useful enough?" → merge `feature/agent-shell-poc` into `main`;
+   start v0.2 planning by promoting TD-FOLLOWUPs (1–11) and
+   walkthrough findings into VK sub-issues under VIB-98.
+3. If gaps surface → file follow-up sub-issues under VIB-98 and
+   schedule a v0.1.x polish pass before merging to `main`.
 4. Resume / spawn an orchestration session per
    `.holicode/handoff/active/2026-05-05-orchestration.md` for the
    non-VIB-98 priorities.
@@ -88,8 +96,11 @@ via `mcp__vibe_kanban__start_workspace_session`.
     v0.1 (Reasoning* events deferred to v0.2 / TD-FOLLOWUP-3).
   - Per-turn `Bun.spawn(claude)` in v0.1 (long-running stream-json
     deferred to v0.2 / TD-FOLLOWUP-1).
-  - Hard `cloc` LOC gate at 2000 in T8 (with `AGENT_SHELL_LOC_OVERRIDE=1`
-    escape hatch).
+  - ~~Hard `cloc` LOC gate at 2000~~ — **REVISED 2026-05-09**: LOC is
+    a comparison metric, not a quality gate. `bun run report:loc`
+    reports per-dir SLOC and always exits 0; no
+    `AGENT_SHELL_LOC_OVERRIDE` escape hatch. Canonicalized via VIB-107
+    + VIB-106; rationale recorded in TD §11.
   - T1 path documents `curl -fsSL https://bun.sh/install | bash` as a
     per-workspace prereq (Coder base-image change is NOT in scope for
     VIB-98; revisit later if needed).

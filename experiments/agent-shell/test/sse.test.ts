@@ -19,6 +19,7 @@ afterEach(() => {
   _resetForTest();
   delete process.env.AGENT_SHELL_MOCK_FIXTURE;
   delete process.env.AGENT_SHELL_SESSION_DIR;
+  delete process.env.AGENT_SHELL_MOCK_DELAY_MS;
   rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -250,6 +251,331 @@ describe('GET /api/sessions/:id/events', () => {
         JSON.parse(r.data).code === 'channel_lost',
     );
     expect(channelLost).toBeUndefined();
+  });
+
+  it('replays terminal RunFinished on reconnect after a completed turn (VIB-108)', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+
+    // Open SSE first, then drive a turn through to completion.
+    const sseA = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    await postJson(app, `/api/sessions/${create.session_id}/messages`, {
+      text: 'say hi',
+    });
+    const aRecords = await readSseUntil(sseA, (rs) =>
+      rs.some((r) => r.event === 'RunFinished'),
+    );
+    const aFinished = aRecords.find((r) => r.event === 'RunFinished');
+    expect(aFinished).toBeDefined();
+    const turnRunId = JSON.parse(aFinished!.data!).runId as string;
+    expect(turnRunId).toMatch(/^turn-/);
+    // `readSseUntil` cancelled the reader on exit — channel A is closed.
+
+    // Reconnect. The replay burst MUST include both the per-turn
+    // `RunStarted` AND the matching `RunFinished` so the reducer's
+    // `isRunning` flips back to false without any client-side change.
+    const sseB = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    const bRecords = await readSseUntil(
+      sseB,
+      (rs) =>
+        rs.some((r) => r.event === 'RunStarted') &&
+        rs.some((r) => r.event === 'RunFinished'),
+      2000,
+    );
+
+    const firstEvent = bRecords.find((r) => r.event !== undefined);
+    expect(firstEvent?.event).toBe('RunStarted');
+    const replayStart = JSON.parse(firstEvent!.data!);
+    expect(replayStart.runId).toBe(turnRunId);
+
+    const replayFinished = bRecords.find((r) => r.event === 'RunFinished');
+    expect(replayFinished).toBeDefined();
+    const replayPayload = JSON.parse(replayFinished!.data!);
+    expect(replayPayload.runId).toBe(turnRunId);
+    expect(replayPayload.outcome).toEqual({ type: 'success' });
+
+    // Replay terminal must precede any other live events on the new wire.
+    const startIdx = bRecords.findIndex((r) => r.event === 'RunStarted');
+    const finishedIdx = bRecords.findIndex((r) => r.event === 'RunFinished');
+    expect(finishedIdx).toBe(startIdx + 1);
+  });
+
+  it('replays terminal RunError on reconnect after a failed turn (VIB-108)', async () => {
+    process.env.AGENT_SHELL_MOCK_FIXTURE = resolve(
+      import.meta.dir,
+      'fixtures/turn-error.jsonl',
+    );
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+
+    // Drive the turn without an active SSE listener (the per-turn
+    // events go to the JSONL log only). This sidesteps the streamSSE
+    // publication race the routes-level reconnect replay is unaffected
+    // by — `lastRunStarted` and `lastTurn` are updated synchronously
+    // inside `runTurn`, regardless of channel state.
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      { text: 'forced error' },
+    );
+    expect(r2.status).toBe(202);
+
+    // Wait for the turn to land in the log.
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${create.session_id}.jsonl`,
+    );
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const text = await Bun.file(logPath).text();
+      if (text.includes('"kind":"turn_ended"')) break;
+      await Bun.sleep(50);
+    }
+
+    // First connection — the replay burst must lead with the per-turn
+    // `RunStarted` (NOT session-init) AND immediately include the
+    // matching `RunError` so the reducer reaches `isRunning = false`.
+    const sseB = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    const bRecords = await readSseUntil(
+      sseB,
+      (rs) =>
+        rs.some((r) => r.event === 'RunStarted') &&
+        rs.some((r) => r.event === 'RunError'),
+      2000,
+    );
+
+    const firstEvent = bRecords.find((r) => r.event !== undefined);
+    expect(firstEvent?.event).toBe('RunStarted');
+    const replayStart = JSON.parse(firstEvent!.data!);
+    expect(replayStart.runId).toMatch(/^turn-/);
+
+    const replayError = bRecords.find((r) => r.event === 'RunError');
+    expect(replayError).toBeDefined();
+
+    const startIdx = bRecords.findIndex((r) => r.event === 'RunStarted');
+    const errorIdx = bRecords.findIndex((r) => r.event === 'RunError');
+    expect(errorIdx).toBe(startIdx + 1);
+  });
+
+  it('does NOT replay a stale terminal event for a different in-flight turn (VIB-108)', async () => {
+    // Drive a fast turn to completion so `lastTurn` is set, then start a
+    // SECOND turn (still in flight at reconnect). The new channel must
+    // see the second turn's `RunStarted` but NOT a stale RunFinished
+    // attributed to the first turn's runId — the runId guard prevents it.
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+
+    const sseA = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    await postJson(app, `/api/sessions/${create.session_id}/messages`, {
+      text: 'first turn',
+    });
+    const aRecords = await readSseUntil(sseA, (rs) =>
+      rs.some((r) => r.event === 'RunFinished'),
+    );
+    const firstRunId = JSON.parse(
+      aRecords.find((r) => r.event === 'RunFinished')!.data!,
+    ).runId as string;
+
+    // Start the second turn before reconnecting.
+    await postJson(app, `/api/sessions/${create.session_id}/messages`, {
+      text: 'second turn',
+    });
+
+    // Reconnect mid-turn. The replayed `RunStarted` should reflect the
+    // SECOND turn (lastRunStarted was overwritten in `runTurn`); the
+    // stale terminal for the FIRST turn must not slip through.
+    const sseB = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    const bRecords = await readSseUntil(
+      sseB,
+      (rs) => rs.some((r) => r.event === 'RunFinished'),
+      4000,
+    );
+
+    const startEvents = bRecords.filter((r) => r.event === 'RunStarted');
+    expect(startEvents.length).toBeGreaterThan(0);
+    // The first event on the new wire must be the second turn's
+    // `RunStarted`, not the first turn's.
+    const firstStart = JSON.parse(startEvents[0]!.data!);
+    expect(firstStart.runId).not.toBe(firstRunId);
+
+    // Among `RunFinished` events received, none should reference the old
+    // run id (i.e. no stale terminal replay).
+    const finishedRunIds = bRecords
+      .filter((r) => r.event === 'RunFinished')
+      .map((r) => JSON.parse(r.data!).runId as string);
+    expect(finishedRunIds).not.toContain(firstRunId);
+  });
+
+  it('replays terminal RunFinished{cancelled} on reconnect after a cancelled turn (VIB-108 round-1)', async () => {
+    // Pace the fixture so the cancel route can interrupt the turn before
+    // it self-terminates (the route-level `s.emitter?.cancel()` path is
+    // distinct from `Emitter.handleResult`/`fail` and must also flow
+    // through the sink's terminal capture).
+    process.env.AGENT_SHELL_MOCK_DELAY_MS = '40';
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+
+    const sseA = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    await postJson(app, `/api/sessions/${create.session_id}/messages`, {
+      text: 'say hi',
+    });
+
+    // Wait until an ASSISTANT delta has streamed before issuing cancel.
+    // `TextMessageContent` alone matches the synchronous user-echo
+    // (`messageId` starts with `u-`) emitted in `runTurn` BEFORE
+    // `spawnClaude`, which means `s.activeProc` can still be undefined
+    // and `POST /cancel` would short-circuit on the `!s.activeProc` fast
+    // path without exercising `s.emitter?.cancel()`. Filtering on
+    // assistant-side `messageId` proves the spawn iteration is live.
+    await readSseUntil(
+      sseA,
+      (rs) =>
+        rs.some(
+          (r) =>
+            r.event === 'TextMessageContent' &&
+            !(JSON.parse(r.data!).messageId as string).startsWith('u-'),
+        ),
+      2000,
+    );
+
+    const cancelRes = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/cancel`,
+      {},
+    );
+    expect(cancelRes.status).toBe(200);
+
+    // Wait for the JSONL log to settle on a cancelled turn.
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${create.session_id}.jsonl`,
+    );
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const text = await Bun.file(logPath).text();
+      if (text.includes('"kind":"turn_ended"')) break;
+      await Bun.sleep(50);
+    }
+
+    // Reconnect — the replay burst must lead with the per-turn
+    // `RunStarted` AND immediately include the matching
+    // `RunFinished{cancelled}` so the reducer marks the assistant
+    // bubble as cancelled (status = incomplete/cancelled) without
+    // requiring the next turn to start.
+    const sseB = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    const bRecords = await readSseUntil(
+      sseB,
+      (rs) =>
+        rs.some((r) => r.event === 'RunStarted') &&
+        rs.some((r) => r.event === 'RunFinished'),
+      2000,
+    );
+
+    const firstEvent = bRecords.find((r) => r.event !== undefined);
+    expect(firstEvent?.event).toBe('RunStarted');
+    const replayStart = JSON.parse(firstEvent!.data!);
+    expect(replayStart.runId).toMatch(/^turn-/);
+
+    const replayFinished = bRecords.find((r) => r.event === 'RunFinished');
+    expect(replayFinished).toBeDefined();
+    const replayPayload = JSON.parse(replayFinished!.data!);
+    expect(replayPayload.runId).toBe(replayStart.runId);
+    expect(replayPayload.outcome).toEqual({ type: 'cancelled' });
+
+    // Replay terminal must come immediately after the replay RunStarted.
+    const startIdx = bRecords.findIndex((r) => r.event === 'RunStarted');
+    const finishedIdx = bRecords.findIndex((r) => r.event === 'RunFinished');
+    expect(finishedIdx).toBe(startIdx + 1);
+  });
+
+  it('reconnect after disconnect-mid-turn replays terminal then channel_lost banner (VIB-108 round-1)', async () => {
+    // Pace the fixture so we can disconnect mid-turn (status === running)
+    // before the turn self-terminates. The per-turn server flow then keeps
+    // running without a channel; lastTurn is captured. On reconnect, the
+    // expected wire order is: RunStarted (replay) → matching terminal
+    // (replay) → RunError{channel_lost} (existing channelLostMidTurn flow).
+    process.env.AGENT_SHELL_MOCK_DELAY_MS = '40';
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+
+    const sseA = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    await postJson(app, `/api/sessions/${create.session_id}/messages`, {
+      text: 'say hi',
+    });
+
+    // Wait for an ASSISTANT delta — the synchronous user-echo
+    // (`messageId` starts with `u-`) is emitted before spawn, so a bare
+    // `TextMessageContent` predicate would let us disconnect before the
+    // turn is actually past spawn. `readSseUntil` then cancels its reader
+    // on exit, which signals the server-side stream abort. With
+    // `status === 'running'` and no handover in flight, the route's
+    // `onClose` flips `s.channelLostMidTurn = true` — the flag that
+    // produces the `RunError{channel_lost}` banner asserted below.
+    await readSseUntil(
+      sseA,
+      (rs) =>
+        rs.some(
+          (r) =>
+            r.event === 'TextMessageContent' &&
+            !(JSON.parse(r.data!).messageId as string).startsWith('u-'),
+        ),
+      2000,
+    );
+
+    // Wait for the turn to complete on the server (no live channel).
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${create.session_id}.jsonl`,
+    );
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const text = await Bun.file(logPath).text();
+      if (text.includes('"kind":"turn_ended"')) break;
+      await Bun.sleep(50);
+    }
+
+    // Reconnect. Required wire order: RunStarted (turn-*) → matching
+    // RunFinished → RunError{channel_lost}.
+    const sseB = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}/events`),
+    );
+    const bRecords = await readSseUntil(
+      sseB,
+      (rs) => rs.some((r) => r.event === 'RunError'),
+      2000,
+    );
+
+    const firstEvent = bRecords.find((r) => r.event !== undefined);
+    expect(firstEvent?.event).toBe('RunStarted');
+    expect(JSON.parse(firstEvent!.data!).runId).toMatch(/^turn-/);
+
+    const finishedIdx = bRecords.findIndex((r) => r.event === 'RunFinished');
+    const errorIdx = bRecords.findIndex((r) => r.event === 'RunError');
+    expect(finishedIdx).toBeGreaterThanOrEqual(0);
+    expect(errorIdx).toBeGreaterThan(finishedIdx);
+    const errorPayload = JSON.parse(bRecords[errorIdx]!.data!);
+    expect(errorPayload.code).toBe('channel_lost');
   });
 
   it('first event on a fresh SSE channel is RunStarted, even mid-turn (round-3 finding 1)', async () => {

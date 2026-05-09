@@ -2,7 +2,11 @@ import type { SpawnHandle } from './spawn.ts';
 import type { SessionLog } from './log.ts';
 import type { SseChannel } from './sse.ts';
 import type { Emitter } from './agui.ts';
-import type { RunStarted } from '../shared/agui-types.ts';
+import type {
+  RunStarted,
+  RunFinished,
+  RunError,
+} from '../shared/agui-types.ts';
 
 export type SessionStatus = 'ready' | 'running' | 'failed';
 
@@ -22,6 +26,15 @@ export interface Session {
   // Most recent `RunStarted` so a fresh `GET /events` connection can
   // replay it (per STORY-01 Scenario 5). Updated on every turn start.
   lastRunStarted: RunStarted | undefined;
+  // VIB-108: terminal event of the last completed turn (RunFinished or
+  // RunError). Replayed on SSE reconnect ONLY when `runId` matches the
+  // replayed `lastRunStarted` — that guard keeps an in-flight turn (whose
+  // RunStarted now points at a newer runId than the previously-completed
+  // one held here) from getting a stale terminal event burst replayed
+  // ahead of its real terminal event. Set by `runTurn`'s sink whenever
+  // a terminal event flows through; never explicitly cleared (the runId
+  // guard is the correctness mechanism).
+  lastTurn: { runId: string; terminalEvent: RunFinished | RunError } | undefined;
   // Per-turn AG-UI emitter. `undefined` between turns. Set in `runTurn`,
   // cleared in its `finally` block. The cancel route calls `emitter.cancel()`
   // so the per-line state machine knows the turn was force-terminated.
@@ -60,6 +73,7 @@ export function acquire(opts: {
     createdAt: now,
     channel: undefined,
     lastRunStarted: undefined,
+    lastTurn: undefined,
     emitter: undefined,
     channelLostMidTurn: false,
   };

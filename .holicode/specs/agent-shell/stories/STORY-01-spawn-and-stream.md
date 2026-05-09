@@ -49,23 +49,24 @@ unchanged.
 with `threadId == session.id` and `runId == "session-init"`, after which the
 channel remains open and idle until the first user message is sent.
 
-### Scenario 5: Reconnect SSE replays nothing in v0.1
+### Scenario 5: Reconnect SSE replays the last turn's RunStarted + terminal event
 **GIVEN** the SSE stream was open and is then closed by the client
 **WHEN** the client re-opens `GET /api/sessions/:id/events`
-**THEN** the new connection replays only the most recent `RunStarted` (or
-`RunFinished` if the last turn already completed), and prior turn deltas are
-**not** re-emitted. (Replay is deferred to v0.2.)
+**THEN** the new connection replays the most recent `RunStarted` AND, if
+the corresponding turn already completed, its matching `RunFinished` /
+`RunError` so the client's reducer reaches the same `isRunning = false`
+state without observing an incomplete in-flight run; prior turn deltas
+are **not** re-emitted (full delta replay deferred to v0.2).
 
-**Known gap (VIB-107 finding G; tracked as VIB-108)**: post-turn SSE reconnect currently replays only the last
-`RunStarted` with no terminal event, so the reducer's session-init
-carve-out (which only matches `runId === "session-init"`) leaves the
-reducer in `isRunning = true` until the next turn starts. The chosen
-fix is **(a) backend replays the matching terminal event** — keeps the
-contract clean for any client and avoids the alternative of broadening
-client-side stale-`RunStarted` detection (option (b) was considered and
-rejected for putting timing logic into the reducer). Implementation is
-deferred to that separate sub-issue; STORY-01's behaviour above is the
-intended post-fix contract.
+**Historical (VIB-107 finding G; resolved by VIB-108)**: pre-fix, the
+backend replayed only the last `RunStarted` with no terminal event, and
+the reducer's session-init carve-out (which only matches
+`runId === "session-init"`) left `isRunning = true` until the next turn
+started. The chosen fix was **(a) backend replays the matching terminal
+event** — keeps the AG-UI contract clean for any client and avoids
+pushing timing/inference logic into the reducer. Option (b) — broader
+client-side stale-`RunStarted` detection — was rejected on those
+grounds.
 
 ### Scenario 6: Idle timeout cleans up
 **GIVEN** session `A` exists and the SSE stream has been disconnected for

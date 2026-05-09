@@ -144,6 +144,16 @@ export function buildRoutes(): Hono {
         if (!s.lastRunStarted) s.lastRunStarted = init;
         await ch.send(init);
 
+        // VIB-108: replay the previous turn's terminal event so a fresh
+        // client doesn't land in `isRunning = true` after a completed
+        // turn. The runId guard keeps a stale terminal from being
+        // replayed AHEAD of an in-flight turn whose own terminal event
+        // is still pending — `lastRunStarted` points at the in-flight
+        // runId, so the IDs differ and the guard skips the replay.
+        if (s.lastTurn && s.lastTurn.runId === init.runId) {
+          await ch.send(s.lastTurn.terminalEvent);
+        }
+
         // STORY-01 Scenario 5: tell the reconnecting client it missed
         // deltas (we don't replay them in v0.1).
         if (wasChannelLost) {
@@ -276,6 +286,9 @@ async function runTurn(
       hadToolCalls = true;
     } else if (ev.type === 'Custom' && ev.name === 'thinking') {
       hadThinking = true;
+    } else if (ev.type === 'RunFinished' || ev.type === 'RunError') {
+      // VIB-108: capture terminal event so SSE reconnect can replay it
+      s.lastTurn = { runId, terminalEvent: ev };
     }
   };
   const emitter = new Emitter({ threadId: s.id, runId, sink });

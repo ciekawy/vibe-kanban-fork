@@ -58,6 +58,13 @@ bun run dev
 
 Open <http://localhost:5180>.
 
+`VITE_AGENT_SHELL_CWD` is one of three ways to provide the cwd; the page
+also honors `?cwd=<absolute>` in the URL and an in-banner input that
+persists to `localStorage` on first submit. See README §Choosing a
+working directory for the full resolution order. For this walkthrough
+either path is fine — pick whichever matches how you start the dev
+server.
+
 ## Procedure
 
 1. Pick a representative prompt that exercises text + tools +
@@ -120,17 +127,18 @@ short note. Be candid.
 $ bun run report:loc
 ```
 
-Reported on the v0.1 branch (T1–T8 merged into `feature/agent-shell-poc`):
+Reported on the v0.1 branch (T1–T8 + VIB-107 + VIB-111 merged into
+`feature/agent-shell-poc`):
 
 | Dir | Files | SLOC (TS+TSX) |
 |---|---:|---:|
 | server/ | 9 | 1320 |
-| web/ | 9 | 814 |
+| web/ | 9 | 934 |
 | shared/ | 1 | 72 |
 | test/ | 11 | 1803 |
-| **total** | **30** | **4009** |
+| **total** | **30** | **4129** |
 
-Production-only subtotal (excluding `test/`): **2206 SLOC** across
+Production-only subtotal (excluding `test/`): **2326 SLOC** across
 server + web + shared.
 
 The `loc-measure.ts` counter approximates `cloc`'s default for

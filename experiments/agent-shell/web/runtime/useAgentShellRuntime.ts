@@ -2,9 +2,11 @@
 // ExternalStoreRuntime. TD §6.1 + T4 spec.
 //
 // Lifecycle:
-//   1. On mount: ensure a session exists (POST /api/sessions if no
-//      `sessionId` prop) using `cwd` from props or `VITE_AGENT_SHELL_CWD`
-//      env var (the T6 composer will replace this with a UI affordance).
+//   1. On mount: resolve `cwd` from (in order) `opts.cwd` prop →
+//      `?cwd=<path>` URL query → persisted `localStorage['agent-shell.cwd']`
+//      → `import.meta.env.VITE_AGENT_SHELL_CWD`. If none is available the
+//      hook surfaces `cwdMissing: true` and the App renders an in-banner
+//      input that calls `setCwd(value)` (VIB-111).
 //   2. Open `EventSource('/api/sessions/:id/events')`. Each AG-UI event
 //      arrives as a typed SSE message (event: <type>, data: <json>) and is
 //      dispatched into the reducer.
@@ -53,8 +55,9 @@ export interface UseAgentShellRuntimeOpts {
   // If supplied, the hook reuses this session. Otherwise it creates one
   // on mount via POST /api/sessions { cwd }.
   sessionId?: string;
-  // Required when `sessionId` is not supplied. Falls back to
-  // VITE_AGENT_SHELL_CWD.
+  // Hard-coded cwd override (wins over URL / localStorage / env). When
+  // unset the hook resolves cwd from URL → localStorage → env, falling
+  // back to `cwdMissing: true` if none of those are present.
   cwd?: string;
 }
 
@@ -69,16 +72,65 @@ export interface UseAgentShellRuntimeResult {
   // `RunError.message` — turn-level). This one is set when the SSE
   // channel itself is broken (e.g., backend down).
   sseError: string | undefined;
+  // True when no cwd is available from any source (prop / URL / localStorage
+  // / env) AND the hook hasn't yet bound a session. The App uses this to
+  // render the in-banner cwd input (VIB-111).
+  cwdMissing: boolean;
+  // Persist + apply a cwd from the in-banner input. Trims whitespace;
+  // ignores empty strings. Triggers session creation on the next render.
+  setCwd: (cwd: string) => void;
+}
+
+const CWD_STORAGE_KEY = 'agent-shell.cwd';
+
+// Resolve the initial cwd from URL → localStorage → env at mount time.
+// Splitting URL/localStorage/env into separate try blocks keeps a single
+// throwing source (e.g. localStorage disabled) from masking the others.
+function readInitialCwd(): string | undefined {
+  if (typeof window !== 'undefined') {
+    try {
+      const url = new URL(window.location.href).searchParams.get('cwd');
+      if (url && url.trim()) return url.trim();
+    } catch {
+      /* malformed URL — fall through */
+    }
+    try {
+      const stored = window.localStorage.getItem(CWD_STORAGE_KEY);
+      if (stored && stored.trim()) return stored.trim();
+    } catch {
+      /* storage disabled (private mode / quota) — fall through */
+    }
+  }
+  const env = import.meta.env.VITE_AGENT_SHELL_CWD as string | undefined;
+  return env && env.trim() ? env.trim() : undefined;
 }
 
 export function useAgentShellRuntime(
   opts: UseAgentShellRuntimeOpts = {},
 ): UseAgentShellRuntimeResult {
   const propSessionId = opts.sessionId;
-  const cwd =
-    opts.cwd ??
-    (import.meta.env.VITE_AGENT_SHELL_CWD as string | undefined) ??
-    '';
+
+  // Lazy init from URL → localStorage → env (see readInitialCwd). Holds the
+  // *resolved* cwd; updated by `setCwd` (in-banner input) or cleared on a
+  // server 400 so the banner reappears with an actionable error.
+  const [resolvedCwd, setResolvedCwd] = useState<string | undefined>(
+    () => readInitialCwd(),
+  );
+  // `opts.cwd` (caller prop) always wins over the resolved value.
+  const cwd = opts.cwd ?? resolvedCwd;
+
+  const setCwd = useCallback((next: string) => {
+    const trimmed = next.trim();
+    if (!trimmed) return;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(CWD_STORAGE_KEY, trimmed);
+      } catch {
+        /* storage disabled — still apply for this tab */
+      }
+    }
+    setResolvedCwd(trimmed);
+  }, []);
 
   const [state, dispatch] = useReducer(applyAgUiEvent, initialState);
   // `createdSessionId` is only set when we POST /api/sessions ourselves.
@@ -90,8 +142,7 @@ export function useAgentShellRuntime(
   const [sseError, setSseError] = useState<string | undefined>();
 
   // `cwd` is only required when we need to create a session ourselves.
-  // Surfaced via the returned `sseError` (derived below) — the effect that
-  // POSTs to /api/sessions skips when missing, the banner explains why.
+  // The App renders an in-banner input when this flips true (VIB-111).
   const cwdMissing = !propSessionId && !createdSessionId && !cwd;
 
   // ─── Step 1: ensure a session exists on mount. ──────────────────────
@@ -111,6 +162,7 @@ export function useAgentShellRuntime(
         if (res.ok) {
           const body = (await res.json()) as { session_id: string };
           setCreatedSessionId(body.session_id);
+          setSseError(undefined);
           return;
         }
         if (res.status === 409) {
@@ -122,7 +174,24 @@ export function useAgentShellRuntime(
             return;
           }
         }
-        setSseError(`session_create_failed: HTTP ${res.status}`);
+        const body = (await res.json().catch(() => undefined)) as
+          | { error?: string }
+          | undefined;
+        const msg = body?.error ?? `HTTP ${res.status}`;
+        setSseError(`session_create_failed: ${msg}`);
+        if (res.status === 400) {
+          // Validation failure (e.g. cwd_not_found) — clear the bad value
+          // from state + storage so the banner reappears for re-entry,
+          // and reloads don't immediately retry the same broken path.
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.removeItem(CWD_STORAGE_KEY);
+            } catch {
+              /* ignore */
+            }
+          }
+          setResolvedCwd(undefined);
+        }
       } catch (err) {
         if (!aborted) {
           setSseError(
@@ -325,15 +394,9 @@ export function useAgentShellRuntime(
     convertMessage,
   });
 
-  // Derived sseError: explicit live errors take precedence over the static
-  // cwd-missing message so a user landing on the page without a configured
-  // cwd sees an actionable banner immediately, but a real SSE failure
-  // afterwards replaces it.
-  const effectiveSseError = sseError ?? (cwdMissing
-    ? 'cwd_missing: pass `cwd` or set VITE_AGENT_SHELL_CWD'
-    : undefined);
-
-  return { runtime, sessionId, state, sseError: effectiveSseError };
+  // The cwd-missing case is now communicated via `cwdMissing` + the
+  // in-banner input rendered by the App, not via `sseError` (VIB-111).
+  return { runtime, sessionId, state, sseError, cwdMissing, setCwd };
 }
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -59,7 +59,7 @@ export default defineConfig({
   projects: [
     {
       name: 'mock-success',
-      testMatch: /(basic-turn|cancel)\.spec\.ts/,
+      testMatch: /(basic-turn|cancel|cwd-resolution)\.spec\.ts/,
       use: {
         baseURL: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
         browserName: 'chromium',

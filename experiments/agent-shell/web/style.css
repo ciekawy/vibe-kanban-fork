@@ -54,6 +54,69 @@ body {
 }
 .err { color: #ff8b8b; }
 
+.cwd-banner {
+  margin: 0.75rem 0 0.25rem;
+  padding: 0.75rem 0.9rem;
+  background: #1c2030;
+  border: 1px solid #2f3a55;
+  border-radius: 8px;
+  font-size: 0.88rem;
+}
+.cwd-banner-prompt {
+  margin: 0 0 0.5rem;
+  color: #cfe1ff;
+  font-weight: 500;
+}
+.cwd-banner-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+.cwd-banner-input {
+  flex: 1;
+  padding: 0.4rem 0.6rem;
+  background: #0b0d12;
+  color: #e6e7ea;
+  border: 1px solid #2a2f3a;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.9rem;
+}
+.cwd-banner-input:focus {
+  outline: none;
+  border-color: #4a6fa8;
+}
+.cwd-banner-btn {
+  padding: 0.4rem 0.85rem;
+  background: #1f2a3d;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.cwd-banner-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cwd-banner-error {
+  margin: 0.5rem 0 0;
+  font-size: 0.82rem;
+}
+.cwd-banner-hint {
+  margin: 0.5rem 0 0;
+  color: #9aa0a6;
+  font-size: 0.78rem;
+}
+.cwd-banner-hint code {
+  background: #0b0d12;
+  padding: 0.05rem 0.3rem;
+  border-radius: 3px;
+  font-size: 0.95em;
+}
+
 .thread {
   flex: 1;
   display: flex;

@@ -10,6 +10,7 @@ import { useAssistantRuntime } from '@assistant-ui/react';
 interface ComposerProps {
   isRunning: boolean;
   sessionReady: boolean;
+  cwdMissing: boolean;
   error: string | undefined;
   onNewSession: () => void;
 }
@@ -17,6 +18,7 @@ interface ComposerProps {
 export function Composer({
   isRunning,
   sessionReady,
+  cwdMissing,
   error,
   onNewSession,
 }: ComposerProps) {
@@ -46,12 +48,28 @@ export function Composer({
 
   const status = error
     ? `Error: ${error}`
-    : isRunning ? 'Running…' : sessionReady ? 'Ready' : 'Connecting…';
+    : isRunning
+      ? 'Running…'
+      : sessionReady
+        ? 'Ready'
+        : cwdMissing
+          ? 'Set a working directory above to start a session.'
+          : 'Connecting…';
+
+  // VIB-111: when cwd is missing the disabled Send button gets a tooltip
+  // pointing at the banner above it, so a hover reveals why nothing happens.
+  const sendTitle = cwdMissing
+    ? 'Set a working directory in the banner above to enable sending.'
+    : !text.trim()
+      ? 'Type a message first.'
+      : !sessionReady
+        ? 'Waiting for a session to be created…'
+        : undefined;
 
   return (
     <div className="composer">
       <div className="composer-status">
-        <span className={error ? 'err' : ''}>{status}</span>
+        <span className={error || cwdMissing ? 'err' : ''}>{status}</span>
         <button type="button" className="composer-new" onClick={onNewSession}>
           New session
         </button>
@@ -75,6 +93,7 @@ export function Composer({
             className="composer-btn"
             onClick={send}
             disabled={!sessionReady || !text.trim()}
+            title={sendTitle}
           >
             Send
           </button>

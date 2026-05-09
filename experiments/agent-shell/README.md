@@ -67,8 +67,27 @@ Starts:
 
 Open <http://localhost:5180> — the page calls `GET /api/health`
 (proxied through Vite to the backend) and renders the result inline.
-The Composer creates / binds a session against `VITE_AGENT_SHELL_CWD`
-(default `process.cwd()` for the Vite dev server) on first message.
+
+#### Choosing a working directory
+
+The runtime needs an absolute `cwd` to spawn `claude` against. It resolves
+one in this order (first non-empty wins):
+
+1. The `cwd` prop passed to `useAgentShellRuntime` (only relevant when
+   embedding the hook in another app).
+2. `?cwd=/absolute/path` query parameter on the page URL — bookmarkable
+   and convenient for switching projects without a server restart.
+3. `localStorage['agent-shell.cwd']` — populated automatically the first
+   time you submit the in-banner cwd input below.
+4. `VITE_AGENT_SHELL_CWD` from the dev server's environment — the
+   default for CI / Playwright / `bun run dev` invocations.
+
+If none of those is available, the page renders an inline banner with
+an input field; type an absolute path, click **Use this cwd**, and the
+session is created. The value is written to `localStorage` so subsequent
+reloads pick it up automatically. A server-side rejection (e.g.
+`cwd_not_found`) clears the persisted value and re-shows the banner with
+the error.
 
 ### Useful scripts
 
@@ -93,7 +112,7 @@ The Composer creates / binds a session against `VITE_AGENT_SHELL_CWD`
 | `CLAUDE_MODEL` | _(unset → CLI default)_ | Model id passed via `--model` |
 | `AGENT_SHELL_MOCK_FIXTURE` | _(unset)_ | Fixture path for `spawnFromFixture` (T7 mock spawner). When set, the backend replays the JSONL fixture instead of spawning `claude`. |
 | `AGENT_SHELL_MOCK_DELAY_MS` | `0` | Per-line replay delay for `spawnFromFixture`; positive values pace the fixture so cancel-mid-turn E2E variants have a real window. |
-| `VITE_AGENT_SHELL_CWD` | _(unset; required when no `sessionId` prop)_ | Frontend default `cwd` used when the hook creates a session itself. |
+| `VITE_AGENT_SHELL_CWD` | _(unset)_ | Frontend default `cwd` used when no prop / `?cwd=` query / `localStorage` value is set. The page's in-banner input writes to `localStorage` when no source is configured. |
 
 ## Test
 

@@ -15,12 +15,23 @@ import { defineConfig } from '@playwright/test';
 // backend on every CI run. Splitting via env keeps the default offline
 // path deterministic and the smoke path opt-in.
 
-const SUCCESS_FRONTEND_PORT = 5180;
-const SUCCESS_BACKEND_PORT = 5181;
-const ERROR_FRONTEND_PORT = 5280;
-const ERROR_BACKEND_PORT = 5281;
-const REAL_FRONTEND_PORT = 5380;
-const REAL_BACKEND_PORT = 5381;
+// Defaults are 5180/5181 (success), 5280/5281 (error), 5380/5381 (real).
+// `AGENT_SHELL_E2E_PORT_OFFSET` shifts every port by the same value so a
+// second worktree on the same host (a routine setup in this fork's
+// agent-orchestrator workflow — multiple Coder/Vibe Kanban worktrees can
+// run dev servers concurrently) can run e2e without colliding on the
+// fixed defaults. Example: `AGENT_SHELL_E2E_PORT_OFFSET=500` → 5680/5681,
+// 5780/5781, 5880/5881.
+const PORT_OFFSET = Number.parseInt(
+  process.env.AGENT_SHELL_E2E_PORT_OFFSET ?? '0',
+  10,
+);
+const SUCCESS_FRONTEND_PORT = 5180 + PORT_OFFSET;
+const SUCCESS_BACKEND_PORT = 5181 + PORT_OFFSET;
+const ERROR_FRONTEND_PORT = 5280 + PORT_OFFSET;
+const ERROR_BACKEND_PORT = 5281 + PORT_OFFSET;
+const REAL_FRONTEND_PORT = 5380 + PORT_OFFSET;
+const REAL_BACKEND_PORT = 5381 + PORT_OFFSET;
 
 const reuseExistingServer = !process.env.CI;
 
@@ -113,7 +124,8 @@ export default defineConfig({
     : [
         {
           name: 'mock-success',
-          testMatch: /(basic-turn|cancel|cwd-resolution)\.spec\.ts/,
+          testMatch:
+            /(basic-turn|cancel|cwd-resolution|activity-indicator)\.spec\.ts/,
           use: {
             baseURL: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
             browserName: 'chromium',

@@ -3,6 +3,14 @@
 // runtime.thread.append() (T4's onNew POSTs to /messages); Stop calls
 // runtime.thread.cancelRun() (which routes through T4's onCancel →
 // POST /api/sessions/:id/cancel). T6 (VIB-104).
+//
+// VIB-117: while a turn is in flight (`isRunning`), Send remains visible
+// but is disabled (clicks blocked + visually muted via the existing
+// `:disabled` style + an inline spinner) and Stop renders alongside it as
+// the user's escape hatch. Keeping Send visible-and-disabled makes the
+// activity state unambiguous: the user sees "I can't send right now" rather
+// than "the Send button vanished". Cmd/Ctrl+Enter is also blocked while
+// running by the early-return in `send()`.
 
 import { useCallback, useState, type KeyboardEvent } from 'react';
 import { useAssistantRuntime } from '@assistant-ui/react';
@@ -58,13 +66,17 @@ export function Composer({
 
   // VIB-111: when cwd is missing the disabled Send button gets a tooltip
   // pointing at the banner above it, so a hover reveals why nothing happens.
-  const sendTitle = cwdMissing
-    ? 'Set a working directory in the banner above to enable sending.'
-    : !text.trim()
-      ? 'Type a message first.'
-      : !sessionReady
-        ? 'Waiting for a session to be created…'
-        : undefined;
+  // VIB-117: while a run is in flight the tooltip explains that Send is
+  // gated until the agent finishes (or the user clicks Stop).
+  const sendTitle = isRunning
+    ? 'Agent is running — wait for it to finish or click Stop.'
+    : cwdMissing
+      ? 'Set a working directory in the banner above to enable sending.'
+      : !text.trim()
+        ? 'Type a message first.'
+        : !sessionReady
+          ? 'Waiting for a session to be created…'
+          : undefined;
 
   return (
     <div className="composer">
@@ -83,19 +95,31 @@ export function Composer({
           placeholder="Type a message — ⌘/Ctrl+Enter to send"
           rows={3}
         />
-        {isRunning ? (
+        <button
+          type="button"
+          className="composer-btn"
+          onClick={send}
+          disabled={!sessionReady || !text.trim() || isRunning}
+          title={sendTitle}
+          aria-busy={isRunning ? true : undefined}
+          data-testid="composer-send"
+        >
+          {isRunning && (
+            <span
+              className="composer-btn-spinner"
+              aria-hidden="true"
+              data-testid="composer-send-spinner"
+            >
+              <span />
+              <span />
+              <span />
+            </span>
+          )}
+          Send
+        </button>
+        {isRunning && (
           <button type="button" className="composer-btn stop" onClick={stop}>
             Stop
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="composer-btn"
-            onClick={send}
-            disabled={!sessionReady || !text.trim()}
-            title={sendTitle}
-          >
-            Send
           </button>
         )}
       </div>

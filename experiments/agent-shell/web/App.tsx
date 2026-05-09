@@ -13,6 +13,7 @@ import {
 } from './runtime/useAgentShellRuntime.ts';
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
+import type { ThreadMessage } from './runtime/types.ts';
 
 export function App() {
   const [sessionVersion, setSessionVersion] = useState(0);
@@ -45,6 +46,13 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
 
   const error = sseError ?? state.lastError;
 
+  // VIB-117: show a "thinking" indicator while a turn is in flight AND
+  // the assistant hasn't started producing parts yet. Once the first
+  // text/thinking/tool-call part lands the streaming content itself is
+  // the activity signal, so the indicator hides to avoid double-noise.
+  const showThinking =
+    state.isRunning && !assistantHasStartedStreaming(state.messages);
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <main className="shell">
@@ -57,6 +65,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
         </header>
         {cwdMissing && <CwdBanner onSubmit={setCwd} error={sseError} />}
         <MessageList />
+        <ThinkingIndicator visible={showThinking} />
         <Composer
           isRunning={state.isRunning}
           sessionReady={!!sessionId}
@@ -66,6 +75,48 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
         />
       </main>
     </AssistantRuntimeProvider>
+  );
+}
+
+// True once the most-recent assistant message (i.e., the running one) has
+// at least one rendered part — text, thinking, or tool-call. Looks at the
+// tail because a turn always grows from the end; an earlier completed
+// assistant message in the thread would not satisfy "this turn started".
+function assistantHasStartedStreaming(messages: ThreadMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m) continue;
+    if (m.role === 'user') return false;
+    if (m.role === 'assistant') return m.parts.length > 0;
+  }
+  return false;
+}
+
+// Inline activity indicator rendered between the message list and the
+// composer. Kept as a small status row (not a chat bubble) so it doesn't
+// duplicate assistant-ui's `__optimistic__` placeholder bubble (per the
+// VIB-105 carry-forward note in the dispatch). Dots animate via CSS;
+// `aria-live="polite"` lets screen readers announce the state once.
+function ThinkingIndicator({ visible }: { visible: boolean }) {
+  return (
+    <div
+      className={`thinking-indicator${visible ? ' visible' : ''}`}
+      data-testid="thinking-indicator"
+      data-visible={visible}
+      aria-live="polite"
+      aria-hidden={!visible}
+    >
+      {visible && (
+        <>
+          <span className="thinking-indicator-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span className="thinking-indicator-label">Agent is thinking…</span>
+        </>
+      )}
+    </div>
   );
 }
 

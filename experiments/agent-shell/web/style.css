@@ -325,3 +325,78 @@ body {
   opacity: 0.5;
   cursor: not-allowed;
 }
+.composer-btn[aria-busy='true'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+/* VIB-117 — inline spinner inside Send while a turn is in flight. Three
+ * dots stagger their bounce so the button reads as "busy" at a glance.
+ * `aria-hidden` on the wrapper keeps screen readers focused on the
+ * "Send" label + the disabled state. */
+.composer-btn-spinner {
+  display: inline-flex;
+  gap: 0.18rem;
+}
+.composer-btn-spinner span {
+  width: 0.32rem;
+  height: 0.32rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
+  animation: agent-shell-thinking-bounce 1.2s infinite ease-in-out both;
+}
+.composer-btn-spinner span:nth-child(1) { animation-delay: -0.32s; }
+.composer-btn-spinner span:nth-child(2) { animation-delay: -0.16s; }
+
+/* VIB-117 — "Agent is thinking…" indicator rendered between the message
+ * list and the composer. Reserved space stays in the DOM (so layout
+ * doesn't jump when it appears) but is collapsed to height 0 + zero
+ * opacity when hidden. Dots use the same keyframe as the in-button
+ * spinner. `prefers-reduced-motion` halts the animation. */
+.thinking-indicator {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.4rem;
+  margin-top: 0.4rem;
+  color: #9aa0a6;
+  font-size: 0.85rem;
+  font-style: italic;
+  height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity 120ms ease-out, height 120ms ease-out;
+}
+.thinking-indicator.visible {
+  height: 1.4rem;
+  opacity: 1;
+}
+.thinking-indicator-dots {
+  display: inline-flex;
+  gap: 0.2rem;
+}
+.thinking-indicator-dots span {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: #7ee2a1;
+  opacity: 0.4;
+  animation: agent-shell-thinking-bounce 1.2s infinite ease-in-out both;
+}
+.thinking-indicator-dots span:nth-child(1) { animation-delay: -0.32s; }
+.thinking-indicator-dots span:nth-child(2) { animation-delay: -0.16s; }
+
+@keyframes agent-shell-thinking-bounce {
+  0%, 80%, 100% { opacity: 0.3; transform: translateY(0); }
+  40%           { opacity: 1;   transform: translateY(-0.2rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-btn-spinner span,
+  .thinking-indicator-dots span {
+    animation: none;
+    opacity: 0.7;
+  }
+}

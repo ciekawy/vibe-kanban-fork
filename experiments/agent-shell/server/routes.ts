@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { stat, unlink } from 'node:fs/promises';
+import { readdir, stat, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { env } from './env.ts';
 import { openLog } from './log.ts';
@@ -82,6 +83,63 @@ export function buildRoutes(): Hono {
       { session_id: probe.session.id, cwd, status: probe.session.status },
       201,
     );
+  });
+
+  app.get('/api/sessions', async (c) => {
+    // VIB-119 — enumerate session JSONL files in `env.sessionDir` for the
+    // session-picker UI. Read-only; never loads full transcripts. Each
+    // file is parsed for `session_started` (cwd + start time),
+    // `turn_summary` count (introduced by VIB-114), terminal `turn_ended`
+    // status, and a `session_released` marker. The active in-memory
+    // session (if any) overrides its disk-derived row with live status +
+    // `lastActivityAt` so `running` shows up correctly.
+    const limit = clampLimit(c.req.query('limit'));
+    const offset = clampOffset(c.req.query('offset'));
+
+    let entries: string[];
+    try {
+      entries = await readdir(env.sessionDir);
+    } catch {
+      // Directory doesn't exist (no sessions ever created on this host)
+      // → empty list. ENOENT is the expected "fresh install" path; any
+      // other readdir failure is also surfaced as an empty list rather
+      // than a 500 because the picker UI can degrade gracefully.
+      return c.json([]);
+    }
+
+    const summaries: SessionSummary[] = [];
+    await Promise.all(
+      entries.map(async (entry) => {
+        if (!entry.endsWith('.jsonl')) return;
+        const id = entry.slice(0, -'.jsonl'.length);
+        const path = join(env.sessionDir, entry);
+        const summary = await summarizeSessionFile(path, id);
+        if (summary) summaries.push(summary);
+      }),
+    );
+
+    // Live override — if the active session is in this list, replace its
+    // disk-derived status with the in-memory truth (status flips between
+    // `ready` and `running` mid-turn) and use the more current
+    // `lastActivityAt`. The disk file is appended-to as the turn
+    // progresses, but `touch()` updates the in-memory tick more eagerly.
+    const live = peek();
+    if (live) {
+      const idx = summaries.findIndex((s) => s.id === live.id);
+      if (idx >= 0) {
+        const existing = summaries[idx];
+        if (existing) {
+          summaries[idx] = {
+            ...existing,
+            status: live.status,
+            last_active_at: live.lastActivityAt,
+          };
+        }
+      }
+    }
+
+    summaries.sort((a, b) => b.last_active_at - a.last_active_at);
+    return c.json(summaries.slice(offset, offset + limit));
   });
 
   app.get('/api/sessions/:id', (c) => {
@@ -469,4 +527,92 @@ async function safeJson(
   } catch {
     return undefined;
   }
+}
+
+// ─── VIB-119: GET /api/sessions support ────────────────────────────────
+
+interface SessionSummary {
+  id: string;
+  cwd: string;
+  started_at: number;
+  last_active_at: number;
+  turn_count: number;
+  // `released` is added on top of the in-memory `SessionStatus` set
+  // because once a session's slot is freed (DELETE / idle sweep) the JSONL
+  // ends with `session_released` but the in-memory enum no longer applies.
+  status: 'ready' | 'running' | 'failed' | 'released';
+}
+
+const DEFAULT_LIST_LIMIT = 50;
+const MAX_LIST_LIMIT = 200;
+
+function clampLimit(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULT_LIST_LIMIT;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIST_LIMIT;
+  return Math.min(n, MAX_LIST_LIMIT);
+}
+
+function clampOffset(raw: string | undefined): number {
+  if (raw === undefined) return 0;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
+// Single-pass JSONL scan. Returns `undefined` for files that don't look
+// like session logs (no `session_started` line, unreadable, etc.) so the
+// caller can simply filter out non-summaries — keeps the route handler
+// loop linear.
+async function summarizeSessionFile(
+  path: string,
+  id: string,
+): Promise<SessionSummary | undefined> {
+  let text: string;
+  try {
+    text = await Bun.file(path).text();
+  } catch {
+    return undefined;
+  }
+  let cwd: string | undefined;
+  let started_at = 0;
+  let last_active_at = 0;
+  let turn_count = 0;
+  let released = false;
+  // `lastTurnStatus` reflects the most recent `turn_ended.status` so a
+  // session that ran a successful turn after a failed one shows `ready`,
+  // not `failed`. Same for the reverse — a later failed turn supersedes
+  // an earlier successful one.
+  let lastTurnStatus: 'ready' | 'failed' | undefined;
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let parsed: { t?: number; kind?: string; [k: string]: unknown };
+    try {
+      parsed = JSON.parse(line) as typeof parsed;
+    } catch {
+      // Tolerate a partially-flushed last line — a session that's
+      // actively writing may have a JSON fragment at EOF. We don't want
+      // to drop the whole summary just because of a transient tail.
+      continue;
+    }
+    const t = typeof parsed.t === 'number' ? parsed.t : 0;
+    if (t > last_active_at) last_active_at = t;
+    if (parsed.kind === 'session_started') {
+      if (typeof parsed.cwd === 'string') cwd = parsed.cwd;
+      if (started_at === 0) started_at = t;
+    } else if (parsed.kind === 'turn_summary') {
+      turn_count += 1;
+    } else if (parsed.kind === 'turn_ended') {
+      const st = parsed.status;
+      if (st === 'ready' || st === 'failed') lastTurnStatus = st;
+    } else if (parsed.kind === 'session_released') {
+      released = true;
+    }
+  }
+  if (cwd === undefined) return undefined;
+  if (last_active_at === 0) last_active_at = started_at;
+  let status: SessionSummary['status'] = 'ready';
+  if (released) status = 'released';
+  else if (lastTurnStatus === 'failed') status = 'failed';
+  return { id, cwd, started_at, last_active_at, turn_count, status };
 }

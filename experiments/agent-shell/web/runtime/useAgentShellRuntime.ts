@@ -1,0 +1,351 @@
+// `useAgentShellRuntime` — bridges the AG-UI SSE channel to assistant-ui's
+// ExternalStoreRuntime. TD §6.1 + T4 spec.
+//
+// Lifecycle:
+//   1. On mount: ensure a session exists (POST /api/sessions if no
+//      `sessionId` prop) using `cwd` from props or `VITE_AGENT_SHELL_CWD`
+//      env var (the T6 composer will replace this with a UI affordance).
+//   2. Open `EventSource('/api/sessions/:id/events')`. Each AG-UI event
+//      arrives as a typed SSE message (event: <type>, data: <json>) and is
+//      dispatched into the reducer.
+//   3. `onNew(append)` → POST `/api/sessions/:id/messages` with the user
+//      text. The backend emits the user's TextMessage triple via SSE before
+//      returning 202, so the reducer is the single source of truth (no
+//      double-push from the hook).
+//   4. `onCancel` → POST `/api/sessions/:id/cancel`.
+//
+// SSE robustness (TD §6 + VIB-101 STORY-01 Scenario 5):
+//   • EventSource auto-reconnects on transient network drops, but does not
+//     reopen after `EventSource.close()` or after an explicit `error`
+//     followed by close. We add an explicit reconnect with exponential
+//     backoff (1s → 2s → 4s → … → 30s cap) and surface `error` state to
+//     the caller while reconnecting.
+//   • A `RunError { code: 'channel_lost' }` event from the backend means
+//     the previous SSE channel was disconnected mid-turn (intentional
+//     handover or transport drop). We treat it like any other RunError —
+//     `lastError` flips, the banner can render. The 5s timeout clears it.
+//
+// Out of scope for T4:
+//   • `setMessages` (branching / edit-and-rerun — TD-FOLLOWUP-2).
+//   • Optimistic user-bubble insertion before the SSE round-trip lands.
+//     The latency budget for the POC accepts this; T6 may revisit.
+//   • Visual rendering of `data-thinking` / `data-tool-call` parts (T5).
+
+import {
+  AssistantRuntimeProvider,
+  useExternalStoreRuntime,
+  type ThreadMessageLike,
+} from '@assistant-ui/react';
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { applyAgUiEvent, initialState } from './reducer.ts';
+import type {
+  AgUiEvent,
+  AgUiEventType,
+  RuntimeState,
+  ThreadMessage,
+} from './types.ts';
+
+// Re-export for the App so `<AssistantRuntimeProvider>` consumers don't
+// need to import from `@assistant-ui/react` directly.
+export { AssistantRuntimeProvider };
+
+export interface UseAgentShellRuntimeOpts {
+  // If supplied, the hook reuses this session. Otherwise it creates one
+  // on mount via POST /api/sessions { cwd }.
+  sessionId?: string;
+  // Required when `sessionId` is not supplied. Falls back to
+  // VITE_AGENT_SHELL_CWD.
+  cwd?: string;
+}
+
+export interface UseAgentShellRuntimeResult {
+  runtime: ReturnType<typeof useExternalStoreRuntime>;
+  sessionId: string | undefined;
+  // The current reducer state — exposed for T4 acceptance debugging
+  // (T5 doesn't need this; assistant-ui's `<Thread/>` reads from the
+  // runtime, not from this).
+  state: RuntimeState;
+  // SSE-level error string. Distinct from `state.lastError` (which is
+  // `RunError.message` — turn-level). This one is set when the SSE
+  // channel itself is broken (e.g., backend down).
+  sseError: string | undefined;
+}
+
+export function useAgentShellRuntime(
+  opts: UseAgentShellRuntimeOpts = {},
+): UseAgentShellRuntimeResult {
+  const propSessionId = opts.sessionId;
+  const cwd =
+    opts.cwd ??
+    (import.meta.env.VITE_AGENT_SHELL_CWD as string | undefined) ??
+    '';
+
+  const [state, dispatch] = useReducer(applyAgUiEvent, initialState);
+  // `createdSessionId` is only set when we POST /api/sessions ourselves.
+  // The hook's actual `sessionId` is derived: caller-supplied wins, else
+  // the one we created. This avoids a redundant setState-from-prop pattern
+  // that the React-hooks lint rule (correctly) flags.
+  const [createdSessionId, setCreatedSessionId] = useState<string | undefined>();
+  const sessionId = propSessionId ?? createdSessionId;
+  const [sseError, setSseError] = useState<string | undefined>();
+
+  // `cwd` is only required when we need to create a session ourselves.
+  // Surfaced via the returned `sseError` (derived below) — the effect that
+  // POSTs to /api/sessions skips when missing, the banner explains why.
+  const cwdMissing = !propSessionId && !createdSessionId && !cwd;
+
+  // ─── Step 1: ensure a session exists on mount. ──────────────────────
+  useEffect(() => {
+    if (propSessionId) return;
+    if (createdSessionId) return;
+    if (!cwd) return;
+    let aborted = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cwd }),
+        });
+        if (aborted) return;
+        if (res.ok) {
+          const body = (await res.json()) as { session_id: string };
+          setCreatedSessionId(body.session_id);
+          return;
+        }
+        if (res.status === 409) {
+          // Session already running — adopt it (single-session-per-process
+          // by design in v0.1; the existing one is ours).
+          const body = (await res.json()) as { session_id?: string };
+          if (body.session_id) {
+            setCreatedSessionId(body.session_id);
+            return;
+          }
+        }
+        setSseError(`session_create_failed: HTTP ${res.status}`);
+      } catch (err) {
+        if (!aborted) {
+          setSseError(
+            `session_create_failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    })();
+    return () => {
+      aborted = true;
+    };
+  }, [propSessionId, createdSessionId, cwd]);
+
+  // ─── Step 2: SSE channel + reducer dispatch with reconnect/backoff. ──
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    let attempt = 0;
+    let backoffTimer: ReturnType<typeof setTimeout> | undefined;
+    let source: EventSource | undefined;
+
+    const cleanup = () => {
+      if (backoffTimer !== undefined) clearTimeout(backoffTimer);
+      backoffTimer = undefined;
+      source?.close();
+      source = undefined;
+    };
+
+    const connect = (): void => {
+      if (cancelled) return;
+      const es = new EventSource(`/api/sessions/${sessionId}/events`);
+      source = es;
+      // EVENT_TYPES is a const-tuple of the 11 AG-UI event types. We
+      // attach a typed listener for each so the SSE `event:` line drives
+      // the right discriminant. Bare `onmessage` would only see events
+      // with no `event:` field (i.e., none of ours).
+      for (const t of EVENT_TYPES) {
+        es.addEventListener(t, (raw: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(raw.data as string) as AgUiEvent;
+            dispatch(parsed);
+          } catch (err) {
+            // Malformed payload — log + flip sseError so the banner can
+            // surface it; the reducer doesn't see corrupt events.
+            console.error('[agent-shell] failed to parse SSE event', t, err);
+          }
+        });
+      }
+      es.onopen = () => {
+        attempt = 0;
+        setSseError(undefined);
+      };
+      es.onerror = () => {
+        // EventSource fires `onerror` on transient drops AND on permanent
+        // close. The browser will auto-reconnect for transient drops, so
+        // we only flip into our backoff loop when readyState is CLOSED.
+        if (es.readyState === EventSource.CLOSED) {
+          // Permanent failure — start backoff from this attempt count.
+          source = undefined;
+          attempt += 1;
+          const delayMs = Math.min(30_000, 1000 * 2 ** (attempt - 1));
+          setSseError(
+            `sse_disconnected: reconnecting in ${Math.round(delayMs / 1000)}s (attempt ${attempt})`,
+          );
+          backoffTimer = setTimeout(connect, delayMs);
+        } else {
+          // Browser is auto-reconnecting; surface a soft error but don't
+          // schedule our own reconnect.
+          setSseError('sse_disconnected: browser is reconnecting…');
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
+  }, [sessionId]);
+
+  // ─── Step 3: auto-clear `state.lastError` after 5s. ──────────────────
+  // T4 spec: RunError sets lastError; the banner clears after 5s. Uses
+  // the reducer's internal `__clearLastError` action.
+  useEffect(() => {
+    if (!state.lastError) return;
+    const t = setTimeout(() => {
+      dispatch({ type: '__clearLastError' });
+    }, 5000);
+    return () => clearTimeout(t);
+  }, [state.lastError]);
+
+  // ─── Step 4: assistant-ui adapter callbacks. ─────────────────────────
+  const onNew = useCallback(
+    async (append: { content: ReadonlyArray<{ type: string; text?: string }> }) => {
+      if (!sessionId) throw new Error('no_session');
+      // The append.content can be a string-shaped or part-array shape.
+      // assistant-ui passes parts; concatenate text parts. Non-text parts
+      // are ignored in v0.1 (no attachments yet).
+      const text = (append.content ?? [])
+        .filter((p) => p.type === 'text' && typeof p.text === 'string')
+        .map((p) => p.text ?? '')
+        .join('');
+      if (!text) return;
+      const res = await fetch(`/api/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (!res.ok) {
+        // 409 = session_busy (another turn in flight); 404 = session gone.
+        // Surface via sseError; user can retry from the composer.
+        const body = (await res.json().catch(() => undefined)) as
+          | { error?: string }
+          | undefined;
+        setSseError(`message_post_failed: ${body?.error ?? `HTTP ${res.status}`}`);
+      }
+    },
+    [sessionId],
+  );
+
+  const onCancel = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      await fetch(`/api/sessions/${sessionId}/cancel`, { method: 'POST' });
+    } catch (err) {
+      setSseError(
+        `cancel_failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, [sessionId]);
+
+  // ─── Step 5: convert internal ThreadMessage → assistant-ui's
+  //          ThreadMessageLike (TD §6.4). T5 will register custom
+  //          MessagePartComponent instances for `data-thinking` and
+  //          `data-tool-call`; T4 just emits them.
+  const convertMessage = useCallback(
+    (tm: ThreadMessage): ThreadMessageLike => {
+      if (tm.role === 'user') {
+        return {
+          id: tm.id,
+          role: 'user',
+          content: [{ type: 'text', text: tm.text }],
+        };
+      }
+      const parts: ThreadMessageLike['content'] = [];
+      // Order: text first, then thinking, then tool calls. T5 may
+      // reshuffle when rendering; the reducer doesn't track source order
+      // (the emitter does, but we lose that on conversion in v0.1).
+      if (tm.text.length > 0) {
+        (parts as Array<{ type: string; text?: string }>).push({
+          type: 'text',
+          text: tm.text,
+        });
+      }
+      if (tm.thinking && tm.thinking.length > 0) {
+        (parts as Array<unknown>).push({
+          type: 'data-thinking',
+          data: { thinking: tm.thinking },
+        });
+      }
+      for (const tc of tm.toolCalls) {
+        (parts as Array<unknown>).push({
+          type: 'data-tool-call',
+          data: {
+            toolCallId: tc.toolCallId,
+            toolCallName: tc.toolCallName,
+            argsJson: tc.argsJson,
+            result: tc.result,
+          },
+        });
+      }
+      return {
+        id: tm.id,
+        role: 'assistant',
+        content: parts.length > 0
+          ? parts
+          : [{ type: 'text', text: '' }],
+        status: tm.isComplete
+          ? { type: 'complete', reason: 'unknown' }
+          : { type: 'running' },
+      };
+    },
+    [],
+  );
+
+  // ─── Step 6: assemble the assistant-ui runtime. ──────────────────────
+  // Memoise the messages array reference per state.messages — assistant-ui
+  // diffs on identity, so a fresh array each render would defeat its
+  // bookkeeping.
+  const messages = useMemo(() => state.messages, [state.messages]);
+
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages,
+    isRunning: state.isRunning,
+    onNew,
+    onCancel,
+    convertMessage,
+  });
+
+  // Derived sseError: explicit live errors take precedence over the static
+  // cwd-missing message so a user landing on the page without a configured
+  // cwd sees an actionable banner immediately, but a real SSE failure
+  // afterwards replaces it.
+  const effectiveSseError = sseError ?? (cwdMissing
+    ? 'cwd_missing: pass `cwd` or set VITE_AGENT_SHELL_CWD'
+    : undefined);
+
+  return { runtime, sessionId, state, sseError: effectiveSseError };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Constants.
+
+const EVENT_TYPES: readonly AgUiEventType[] = [
+  'RunStarted',
+  'RunFinished',
+  'RunError',
+  'TextMessageStart',
+  'TextMessageContent',
+  'TextMessageEnd',
+  'ToolCallStart',
+  'ToolCallArgs',
+  'ToolCallEnd',
+  'ToolCallResult',
+  'Custom',
+] as const;

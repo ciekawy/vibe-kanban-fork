@@ -159,66 +159,128 @@ export function buildRoutes(): Hono {
     const s = get(c.req.param('id'));
     if (!s) return c.json({ error: 'session_not_found' }, 404);
 
+    // VIB-129 — full history replay is gated by `?replay=true`. Without
+    // it, the route falls through to the VIB-108 minimal-replay path
+    // (`RunStarted` + matching `lastTurn.terminalEvent` + `channel_lost`
+    // when applicable). The frontend hook sends `?replay=true` ONLY on
+    // the initial mount of a fresh runtime instance; reconnects within
+    // the same hook lifecycle (transient SSE drop → backoff) skip it
+    // because the reducer state is already populated and re-feeding
+    // would duplicate `TextMessageContent` / `ToolCallStart` (which are
+    // NOT idempotent — only `TextMessageStart` is, per VIB-102 Rule 6).
+    const wantsReplay = c.req.query('replay') === 'true';
+
     let myChannel: SseChannel | undefined;
     return openSseChannel(c, {
       async onReady(ch) {
-        // Single-channel-per-session, with two ordering invariants the
-        // new channel's wire MUST satisfy:
+        // Single-channel-per-session ordering invariants the new
+        // channel's wire MUST satisfy:
         //
-        // (i)  First event on the new channel is the replay `RunStarted`
-        //      (TD §3.2 + STORY-01 Scenario 4/5). Sending it BEFORE
-        //      publishing `s.channel = ch` keeps the live sink pointed
-        //      at `prev` while the replay is in flight, so a turn event
-        //      firing during the replay can't beat it onto the wire.
-        // (ii) The prior channel's `onClose` (which may fire concurrently
-        //      with both the replay and the `await prev.close()` below)
-        //      MUST NOT flip `channelLostMidTurn` — the disconnect is an
-        //      intentional handover, not a transport failure. We
-        //      synchronously mark `prev` as superseded BEFORE any await,
-        //      and `onClose` checks that flag (in addition to the post-
-        //      publication `s.channel !== myChannel` check, which only
-        //      kicks in once the publication actually lands).
+        // (i)  The replay (whether full-history or VIB-108 minimal)
+        //      precedes the live tail. We snapshot/emit under the
+        //      `superseded` marker so a racing turn-event firing
+        //      during replay still routes to the OLD channel (or is
+        //      dropped if the OLD channel is gone) — the new channel
+        //      sees a coherent replay-then-live sequence, not an
+        //      interleave.
+        // (ii) The prior channel's `onClose` (which may fire
+        //      concurrently with both the replay and the
+        //      `await prev.close()` below) MUST NOT flip
+        //      `channelLostMidTurn` — the disconnect is an intentional
+        //      handover, not a transport failure. We synchronously
+        //      mark `prev` as superseded BEFORE any await, and
+        //      `onClose` checks that flag (plus the post-publication
+        //      `s.channel !== myChannel` check, which only kicks in
+        //      once the publication actually lands).
         //
-        // Order: (0) mark prev superseded → (1) replay → (2) publish →
-        // (3) close prev. All three async boundaries (steps 1/3) are
-        // safe under the marker.
+        // Order: (0) mark prev superseded → (1) replay → (2) publish
+        // → (3) close prev.
         const prev = s.channel && s.channel !== ch ? s.channel : undefined;
         if (prev) supersededChannels.add(prev);
 
         // Capture-and-clear the channel-lost flag *now*, before any
-        // await — a racing `onClose` would itself check `superseded`
-        // first, so it wouldn't re-arm the flag, but capturing here makes
-        // the intent explicit and tolerant of future flag-flippers.
+        // await.
         const wasChannelLost = s.channelLostMidTurn;
         s.channelLostMidTurn = false;
 
-        // (1) Replay onto `ch` directly. STORY-01 Scenario 4 seeds a
-        // session-init id when no turn has run yet.
-        const init: RunStarted = s.lastRunStarted ?? {
-          type: 'RunStarted',
-          threadId: s.id,
-          runId: 'session-init',
-        };
-        if (!s.lastRunStarted) s.lastRunStarted = init;
-        await ch.send(init);
-
-        // VIB-108: replay the previous turn's terminal event so a fresh
-        // client doesn't land in `isRunning = true` after a completed
-        // turn. The runId guard keeps a stale terminal from being
-        // replayed AHEAD of an in-flight turn whose own terminal event
-        // is still pending — `lastRunStarted` points at the in-flight
-        // runId, so the IDs differ and the guard skips the replay.
-        if (s.lastTurn && s.lastTurn.runId === init.runId) {
-          await ch.send(s.lastTurn.terminalEvent);
+        // VIB-129 — try full history replay if requested. Treat the
+        // empty result as a fall-through signal: a session whose JSONL
+        // is missing (deleted/truncated externally) or whose log has
+        // simply not yet emitted any agui_event lines should land on
+        // the VIB-108 minimal-replay path so the reducer still gets
+        // the in-memory `lastRunStarted` + matching `lastTurn` (which
+        // reflect the true completed state, including a terminal that
+        // ends `isRunning = true` correctly).
+        let didFullReplay = false;
+        let historicalCount = 0;
+        if (wantsReplay) {
+          const historical = await readHistoricalAguiEvents(s.log.path);
+          if (historical.length > 0) {
+            for (const ev of historical) {
+              if (ch.closed) break;
+              await ch.send(ev);
+            }
+            didFullReplay = true;
+            historicalCount = historical.length;
+          }
         }
 
-        // STORY-01 Scenario 5: tell the reconnecting client it missed
-        // deltas (we don't replay them in v0.1).
-        if (wasChannelLost) {
+        if (!didFullReplay) {
+          // VIB-108 minimal-replay path. STORY-01 Scenario 4 seeds a
+          // `session-init` id when no turn has run yet so the reducer's
+          // carve-out lands the composer in `Ready` (not `(creating…)`).
+          const init: RunStarted = s.lastRunStarted ?? {
+            type: 'RunStarted',
+            threadId: s.id,
+            runId: 'session-init',
+          };
+          if (!s.lastRunStarted) s.lastRunStarted = init;
+          await ch.send(init);
+
+          // VIB-108: replay the previous turn's terminal event so a
+          // fresh client doesn't land in `isRunning = true` after a
+          // completed turn. The runId guard prevents replaying a stale
+          // terminal AHEAD of an in-flight turn whose own terminal is
+          // pending — `lastRunStarted` points at the in-flight runId,
+          // so the IDs differ and the guard skips the replay.
+          if (s.lastTurn && s.lastTurn.runId === init.runId) {
+            await ch.send(s.lastTurn.terminalEvent);
+          }
+
+          // STORY-01 Scenario 5: tell the reconnecting client it
+          // missed deltas. Only emitted on the warm-reconnect path
+          // (no `?replay=true`); the cold-restore path (with
+          // `?replay=true`) suppresses it because the replay covered
+          // history. We detect the warm path by `!wantsReplay` here
+          // — the empty-history-under-?replay=true case ALSO lands in
+          // this branch (didFullReplay = false) but `wantsReplay` is
+          // still true, so the suppression applies and the
+          // not-yet-existing channel_lost flag would be a spurious
+          // error after the cold-restore VIB-108 fallback.
+          if (wasChannelLost && !wantsReplay) {
+            await ch.send({
+              type: 'RunError',
+              message: 'channel_lost',
+              code: 'channel_lost',
+            });
+          }
+        }
+
+        // VIB-129 R2 — emit a `replay_complete` sentinel at the END of
+        // the replay phase (whether full-history or VIB-108 fallback)
+        // whenever `?replay=true` was requested. The frontend hook
+        // ONLY flips into warm-reconnect mode (no `?replay=true`)
+        // after observing this sentinel — so a connection that drops
+        // mid-replay retries with `?replay=true` again and the client
+        // reconstructs the full transcript instead of being stranded
+        // in a partial state. Internal protocol marker; the reducer
+        // intentionally ignores Custom events with unknown names
+        // (per `applyAgUiEvent` Rule for Custom — see reducer.ts).
+        if (wantsReplay && !ch.closed) {
           await ch.send({
-            type: 'RunError',
-            message: 'channel_lost',
-            code: 'channel_lost',
+            type: 'Custom',
+            name: 'replay_complete',
+            value: { count: didFullReplay ? historicalCount : 0 },
           });
         }
 
@@ -544,6 +606,43 @@ async function safeJson(
   } catch {
     return undefined;
   }
+}
+
+// ─── VIB-129: history replay support ───────────────────────────────────
+
+// Reads the session JSONL once and returns every `agui_event` payload in
+// chronological order. Tolerates partial last lines (a session that's
+// actively writing may have a JSON fragment at EOF — same pattern as
+// `summarizeSessionFile`). Returns `[]` for missing or unreadable files
+// so the route's onReady can fall through to the fresh-session path.
+//
+// Performance: this allocates the full file contents in memory once. For
+// the AC's 100-event budget the cost is < 100KB and a few ms. If a
+// session ever grows past tens of thousands of events, this becomes a
+// follow-up to stream-parse rather than slurp.
+async function readHistoricalAguiEvents(
+  logPath: string,
+): Promise<AgUiEvent[]> {
+  let text: string;
+  try {
+    text = await Bun.file(logPath).text();
+  } catch {
+    return [];
+  }
+  const events: AgUiEvent[] = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    let parsed: { kind?: string; event?: unknown };
+    try {
+      parsed = JSON.parse(line) as typeof parsed;
+    } catch {
+      continue;
+    }
+    if (parsed.kind !== 'agui_event') continue;
+    if (!parsed.event || typeof parsed.event !== 'object') continue;
+    events.push(parsed.event as AgUiEvent);
+  }
+  return events;
 }
 
 // ─── VIB-119: GET /api/sessions support ────────────────────────────────

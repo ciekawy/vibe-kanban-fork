@@ -71,18 +71,39 @@ import type {
 } from './types.ts';
 
 export { initialState } from './types.ts';
+import { initialState as initialStateValue } from './types.ts';
 
-// Internal reducer actions that are NOT AG-UI events. Currently only
-// `__clearLastError`, used by the hook to drop a stale RunError banner
-// after a timeout. Kept as a separate type so `applyAgUiEvent` retains a
-// pure-functional, single-source-of-truth shape — no escape hatches into
+// Internal reducer actions that are NOT AG-UI events.
+//
+// `__clearLastError` — drops a stale RunError banner after a timeout.
+//
+// `__resetForReplay` (VIB-129) — wipes reducer state to `initialState`
+// before consuming a full-history replay from the SSE channel. Required
+// because:
+//   • `TextMessageContent` and `ToolCallStart`/`Args` are NOT idempotent
+//     (Rules 7 + 9 + 10 append/mutate). Re-applying a full historical
+//     replay over an already-populated reducer would duplicate text and
+//     tool calls.
+//   • The hook dispatches this at the START of each SSE-effect run so
+//     a fresh `?replay=true` connect always starts from a clean slate,
+//     and StrictMode dev double-mount converges on the second effect's
+//     replay rather than concatenating both.
+//
+// Kept as separate sentinel types so `applyAgUiEvent` retains a pure-
+// functional, single-source-of-truth shape — no escape hatches into
 // React state for fields that belong on the reducer state.
-export type ReducerAction = AgUiEvent | { type: '__clearLastError' };
+export type ReducerAction =
+  | AgUiEvent
+  | { type: '__clearLastError' }
+  | { type: '__resetForReplay' };
 
 export function applyAgUiEvent(
   state: RuntimeState,
   event: ReducerAction,
 ): RuntimeState {
+  if (event.type === '__resetForReplay') {
+    return initialStateValue;
+  }
   if (event.type === '__clearLastError') {
     if (state.lastError === undefined) return state;
     return { ...state, lastError: undefined };

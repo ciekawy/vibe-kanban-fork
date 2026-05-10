@@ -435,10 +435,21 @@ export function useAgentShellRuntime(
   // ─── Step 2: SSE channel + reducer dispatch with reconnect/backoff. ──
   useEffect(() => {
     if (!sessionId) return;
+
     let cancelled = false;
     let attempt = 0;
     let backoffTimer: ReturnType<typeof setTimeout> | undefined;
     let source: EventSource | undefined;
+    // VIB-129 R2 — `replayCompleted` flips ONLY when the server sends
+    // its `Custom { name: 'replay_complete' }` sentinel at the end of
+    // the historical burst. Until then, every (re)connect requests
+    // `?replay=true` so a stream that dies mid-replay can recover the
+    // full transcript on the next attempt. Once the sentinel arrives
+    // we know the client has the complete history and subsequent
+    // reconnects can use the warm path (no replay) which avoids
+    // double-feeding non-idempotent reducer events
+    // (`TextMessageContent`, `ToolCallStart`/`Args`/`Result`).
+    let replayCompleted = false;
 
     const cleanup = () => {
       if (backoffTimer !== undefined) clearTimeout(backoffTimer);
@@ -449,7 +460,18 @@ export function useAgentShellRuntime(
 
     const connect = (): void => {
       if (cancelled) return;
-      const es = new EventSource(`/api/sessions/${sessionId}/events`);
+      const path = `/api/sessions/${sessionId}/events`;
+      const wantsReplay = !replayCompleted;
+      // Reset reducer state on every `?replay=true` connect — not just
+      // at effect start. A mid-replay drop must retry with a fresh
+      // slate; without the per-connect reset the partial-then-retry
+      // sequence would re-feed historical events on top of the
+      // partial state and duplicate non-idempotent content.
+      if (wantsReplay) {
+        dispatch({ type: '__resetForReplay' });
+      }
+      const url = wantsReplay ? `${path}?replay=true` : path;
+      const es = new EventSource(url);
       source = es;
       // EVENT_TYPES is a const-tuple of the 11 AG-UI event types. We
       // attach a typed listener for each so the SSE `event:` line drives
@@ -459,6 +481,17 @@ export function useAgentShellRuntime(
         es.addEventListener(t, (raw: MessageEvent) => {
           try {
             const parsed = JSON.parse(raw.data as string) as AgUiEvent;
+            // VIB-129 R2 — intercept the replay-complete sentinel.
+            // It's an internal protocol marker (NOT an AG-UI event the
+            // reducer cares about); flipping `replayCompleted` here
+            // gates subsequent reconnects out of the replay path.
+            if (
+              parsed.type === 'Custom' &&
+              parsed.name === 'replay_complete'
+            ) {
+              replayCompleted = true;
+              return;
+            }
             dispatch(parsed);
           } catch (err) {
             // Malformed payload — log + flip sseError so the banner can
@@ -472,23 +505,29 @@ export function useAgentShellRuntime(
         setSseError(undefined);
       };
       es.onerror = () => {
-        // EventSource fires `onerror` on transient drops AND on permanent
-        // close. The browser will auto-reconnect for transient drops, so
-        // we only flip into our backoff loop when readyState is CLOSED.
-        if (es.readyState === EventSource.CLOSED) {
-          // Permanent failure — start backoff from this attempt count.
-          source = undefined;
-          attempt += 1;
-          const delayMs = Math.min(30_000, 1000 * 2 ** (attempt - 1));
-          setSseError(
-            `sse_disconnected: reconnecting in ${Math.round(delayMs / 1000)}s (attempt ${attempt})`,
-          );
-          backoffTimer = setTimeout(connect, delayMs);
-        } else {
-          // Browser is auto-reconnecting; surface a soft error but don't
-          // schedule our own reconnect.
-          setSseError('sse_disconnected: browser is reconnecting…');
+        // VIB-129 — on ANY error, tear down + reschedule via our
+        // backoff. We deliberately do NOT let the browser auto-
+        // reconnect with the original URL: that URL has `?replay=true`
+        // set on the initial connect, and an auto-reconnect with the
+        // cached URL would re-feed the reducer with full history,
+        // duplicating `TextMessageContent`/`ToolCallStart` (NOT
+        // idempotent). Closing the EventSource forces readyState to
+        // CLOSED so the browser stops trying; our backoff then opens
+        // a fresh `EventSource` pointing at the no-replay URL.
+        if (es.readyState !== EventSource.CLOSED) {
+          try {
+            es.close();
+          } catch {
+            /* already closed */
+          }
         }
+        source = undefined;
+        attempt += 1;
+        const delayMs = Math.min(30_000, 1000 * 2 ** (attempt - 1));
+        setSseError(
+          `sse_disconnected: reconnecting in ${Math.round(delayMs / 1000)}s (attempt ${attempt})`,
+        );
+        backoffTimer = setTimeout(connect, delayMs);
       };
     };
 

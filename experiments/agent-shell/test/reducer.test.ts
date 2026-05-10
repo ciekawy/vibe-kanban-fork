@@ -514,4 +514,66 @@ describe('applyAgUiEvent — repeated RunFinished is idempotent', () => {
       reason: 'stop',
     });
   });
+
+  // VIB-129 round-1 review (BLOCKER finding 1): the warm-reconnect path
+  // re-emits `RunStarted` + `lastTurn.terminalEvent` over an already-
+  // populated reducer. These tests prove the reducer is robust to that
+  // sequence — no duplicated text, no stale-error overrides — which is
+  // why the route's two-mode design (full-replay vs minimal-replay)
+  // works without a frontend reducer reset on warm reconnect.
+  describe('warm-reconnect idempotency over already-populated reducer', () => {
+    function buildPopulatedState(): RuntimeState {
+      return reduce([
+        { type: 'RunStarted', threadId: 's', runId: 'turn-1' },
+        { type: 'TextMessageStart', messageId: 'm-1', role: 'assistant' },
+        {
+          type: 'TextMessageContent',
+          messageId: 'm-1',
+          delta: 'hello world',
+        },
+        { type: 'TextMessageEnd', messageId: 'm-1' },
+        {
+          type: 'RunFinished',
+          threadId: 's',
+          runId: 'turn-1',
+          outcome: { type: 'success' },
+        },
+      ]);
+    }
+
+    it('warm reconnect (RunStarted + RunFinished re-emit) is idempotent for completed turns', () => {
+      const populated = buildPopulatedState();
+      // Simulate VIB-108 warm-reconnect minimal replay over the
+      // existing state.
+      const reconnected = reduce(
+        [
+          { type: 'RunStarted', threadId: 's', runId: 'turn-1' },
+          {
+            type: 'RunFinished',
+            threadId: 's',
+            runId: 'turn-1',
+            outcome: { type: 'success' },
+          },
+        ],
+        populated,
+      );
+      // Messages array unchanged — no duplicate user/assistant bubble,
+      // no extra text part appended.
+      expect(reconnected.messages).toEqual(populated.messages);
+      // Both states converge on `isRunning = false`.
+      expect(reconnected.isRunning).toBe(false);
+      expect(reconnected.currentRunId).toBeUndefined();
+      // Assistant message text content is preserved.
+      const m = assistantById(reconnected, 'm-1');
+      const txt = textParts(m.parts).map((p) => p.text).join('');
+      expect(txt).toBe('hello world');
+    });
+
+    it('__resetForReplay wipes everything to initialState (VIB-129 cold restore)', () => {
+      const populated = buildPopulatedState();
+      expect(populated.messages.length).toBeGreaterThan(0);
+      const reset = applyAgUiEvent(populated, { type: '__resetForReplay' });
+      expect(reset).toEqual(initialState);
+    });
+  });
 });

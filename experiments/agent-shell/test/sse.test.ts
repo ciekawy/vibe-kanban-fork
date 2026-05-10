@@ -300,6 +300,11 @@ describe('GET /api/sessions/:id/events', () => {
     expect(replayPayload.outcome).toEqual({ type: 'success' });
 
     // Replay terminal must precede any other live events on the new wire.
+    // (VIB-129 R1 fix: reconnects without `?replay=true` use the VIB-108
+    // minimal-replay path, so `finishedIdx === startIdx + 1` holds. Full
+    // history replay is exercised separately in `history-replay.test.ts`
+    // and is gated on the explicit query param so warm reconnects don't
+    // duplicate non-idempotent reducer state.)
     const startIdx = bRecords.findIndex((r) => r.event === 'RunStarted');
     const finishedIdx = bRecords.findIndex((r) => r.event === 'RunFinished');
     expect(finishedIdx).toBe(startIdx + 1);
@@ -370,6 +375,9 @@ describe('GET /api/sessions/:id/events', () => {
     // SECOND turn (still in flight at reconnect). The new channel must
     // see the second turn's `RunStarted` but NOT a stale RunFinished
     // attributed to the first turn's runId — the runId guard prevents it.
+    // (VIB-129 R1 fix: this reconnect has no `?replay=true` so the
+    // VIB-108 minimal-replay path applies. The full-replay path is
+    // tested separately in `history-replay.test.ts`.)
     const app = buildRoutes();
     const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
     const create = (await r1.json()) as { session_id: string };
@@ -501,6 +509,8 @@ describe('GET /api/sessions/:id/events', () => {
     expect(replayPayload.outcome).toEqual({ type: 'cancelled' });
 
     // Replay terminal must come immediately after the replay RunStarted.
+    // (VIB-129 R1 fix: this connect has no `?replay=true` so the
+    // minimal-replay path applies.)
     const startIdx = bRecords.findIndex((r) => r.event === 'RunStarted');
     const finishedIdx = bRecords.findIndex((r) => r.event === 'RunFinished');
     expect(finishedIdx).toBe(startIdx + 1);
@@ -512,6 +522,13 @@ describe('GET /api/sessions/:id/events', () => {
     // running without a channel; lastTurn is captured. On reconnect, the
     // expected wire order is: RunStarted (replay) → matching terminal
     // (replay) → RunError{channel_lost} (existing channelLostMidTurn flow).
+    //
+    // VIB-129 R1 fix: the warm-reconnect path (no `?replay=true`) keeps
+    // the original VIB-108 channel_lost banner so the client's already-
+    // populated reducer can surface "you might have missed something".
+    // The full-replay path (with `?replay=true`) suppresses channel_lost
+    // because the replay covers history; that case is exercised by the
+    // history-replay.test.ts suite (where reducer state is fresh).
     process.env.AGENT_SHELL_MOCK_DELAY_MS = '40';
     const app = buildRoutes();
     const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });

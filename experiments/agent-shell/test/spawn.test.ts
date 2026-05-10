@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { resolve } from 'node:path';
-import { spawnClaude } from '../server/spawn.ts';
+import { buildClaudeArgv, spawnClaude } from '../server/spawn.ts';
 
 const FIXTURE = resolve(import.meta.dir, 'fixtures/text-thinking-tool.jsonl');
 const FIXTURE_LINES = 17; // verified line count of text-thinking-tool.jsonl
@@ -44,6 +44,111 @@ describe('spawnFromFixture (AGENT_SHELL_MOCK_DELAY_MS)', () => {
     expect(lines).toBe(FIXTURE_LINES);
     // (FIXTURE_LINES - 1) sleeps of 20ms ≥ 320ms; allow generous slack.
     expect(elapsedMs).toBeGreaterThanOrEqual(280);
+  });
+
+  // VIB-128 — argv branching is the core fix. Pure-function tests so we
+  // don't have to spawn the real claude binary (flaky in CI without auth).
+  describe('buildClaudeArgv', () => {
+    afterEach(() => {
+      delete process.env.CLAUDE_MODEL;
+      delete process.env.CLAUDE_EFFORT;
+    });
+
+    it('first spawn (resume=false) uses --session-id <id>', () => {
+      const argv = buildClaudeArgv({
+        cwd: '/tmp',
+        prompt: 'irrelevant',
+        sessionId: 'abc-123',
+        resume: false,
+      });
+      expect(argv).toContain('--session-id');
+      expect(argv).toContain('abc-123');
+      expect(argv).not.toContain('--resume');
+      // The flag pair is in order.
+      const idIdx = argv.indexOf('--session-id');
+      expect(argv[idIdx + 1]).toBe('abc-123');
+    });
+
+    it('second-and-later spawn (resume=true) uses --resume <id>, NOT --session-id', () => {
+      const argv = buildClaudeArgv({
+        cwd: '/tmp',
+        prompt: 'irrelevant',
+        sessionId: 'abc-123',
+        resume: true,
+      });
+      expect(argv).toContain('--resume');
+      expect(argv).toContain('abc-123');
+      // CRITICAL — must NOT pass --session-id, that's exactly the
+      // "Session ID already in use" trigger this fix is removing.
+      expect(argv).not.toContain('--session-id');
+      const idIdx = argv.indexOf('--resume');
+      expect(argv[idIdx + 1]).toBe('abc-123');
+    });
+
+    it('resume defaults to first-spawn semantics when omitted', () => {
+      const argv = buildClaudeArgv({
+        cwd: '/tmp',
+        prompt: 'irrelevant',
+        sessionId: 'abc-123',
+      });
+      expect(argv).toContain('--session-id');
+      expect(argv).not.toContain('--resume');
+    });
+
+    it('omits both flags when no sessionId is provided', () => {
+      const argv = buildClaudeArgv({
+        cwd: '/tmp',
+        prompt: 'irrelevant',
+      });
+      expect(argv).not.toContain('--session-id');
+      expect(argv).not.toContain('--resume');
+    });
+
+    it('keeps base flags + model + effort regardless of resume mode', () => {
+      process.env.CLAUDE_MODEL = 'sonnet';
+      process.env.CLAUDE_EFFORT = 'high';
+      const fresh = buildClaudeArgv({
+        cwd: '/tmp',
+        prompt: 'p',
+        sessionId: 'id',
+        resume: false,
+      });
+      const resumed = buildClaudeArgv({
+        cwd: '/tmp',
+        prompt: 'p',
+        sessionId: 'id',
+        resume: true,
+      });
+      for (const argv of [fresh, resumed]) {
+        expect(argv).toContain('--print');
+        expect(argv).toContain('--output-format=stream-json');
+        expect(argv).toContain('--input-format=stream-json');
+        expect(argv).toContain('--include-partial-messages');
+        expect(argv).toContain('--dangerously-skip-permissions');
+        expect(argv).toContain('--model');
+        expect(argv).toContain('sonnet');
+        expect(argv).toContain('--effort');
+        expect(argv).toContain('high');
+      }
+    });
+  });
+
+  it('SpawnHandle exposes argv for the fixture path', async () => {
+    process.env.AGENT_SHELL_MOCK_FIXTURE = FIXTURE;
+    const handle = spawnClaude({
+      cwd: '/tmp',
+      prompt: 'irrelevant',
+      sessionId: 'abc-123',
+      resume: true,
+    });
+    // Fixture mode argv is a synthetic descriptor — the resume/session-id
+    // distinction is irrelevant because spawnFromFixture ignores them.
+    // We just need *some* meaningful argv on the handle so the
+    // route-layer's spawn-line log has a value to record in mocked tests.
+    expect(handle.argv.length).toBeGreaterThan(0);
+    expect(handle.argv[0]).toBe('<fixture>');
+    // Drain to prevent leaked async iteration.
+    await consume(handle);
   });
 
   it('cancel() during paced replay terminates promptly', async () => {

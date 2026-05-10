@@ -378,12 +378,16 @@ async function runTurn(
   let proc: ReturnType<typeof spawnClaude> | undefined;
   let sawResultLine = false;
   let resultIsError = false;
+  // VIB-128 — capture the resume mode BEFORE spawning so the spawn-line
+  // log records what we attempted, even if the spawn throws.
+  const resume = s.claudeInitialized;
   try {
     try {
       proc = spawnClaude({
         cwd: s.cwd,
         prompt: text,
         sessionId: s.id,
+        resume,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -398,6 +402,19 @@ async function runTurn(
       throw err; // outer finally still runs for cleanup; the route's
       // `.catch()` re-logs but the SSE side is already finalised.
     }
+    // VIB-128 — record the actual argv used (informational; covers the
+    // AC "spawn argv logged to JSONL"). Flip `claudeInitialized` to
+    // `true` immediately so the NEXT turn's spawn uses `--resume`,
+    // even if THIS spawn subsequently exits non-zero (claude has
+    // already persisted the session under the UUID by the time the
+    // process is up).
+    await s.log.append({
+      kind: 'spawn',
+      runId,
+      argv: proc.argv,
+      resume,
+    });
+    s.claudeInitialized = true;
     s.activeProc = proc;
     const buf = new LineBuffer();
 

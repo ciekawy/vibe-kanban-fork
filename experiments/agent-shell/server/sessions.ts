@@ -43,6 +43,16 @@ export interface Session {
   // next reconnect can emit a `RunError { message: "channel_lost" }`
   // (STORY-01 Scenario 5). Cleared once the warning is delivered.
   channelLostMidTurn: boolean;
+  // VIB-128: tracks whether claude has already persisted a session under
+  // this UUID (i.e. whether `~/.claude/projects/<encoded-cwd>/<id>.jsonl`
+  // exists from a prior spawn). The first spawn uses `--session-id <id>`
+  // to initialise; subsequent spawns MUST use `--resume <id>` because
+  // `--session-id` errors with `Session ID already in use` once the file
+  // exists. Flipped by the route layer immediately after `spawnClaude`
+  // returns, so even a spawn that subsequently exits with non-zero
+  // doesn't leave the next turn trying `--session-id` again (claude has
+  // already written the session metadata).
+  claudeInitialized: boolean;
 }
 
 export type AcquireResult =
@@ -76,6 +86,7 @@ export function acquire(opts: {
     lastTurn: undefined,
     emitter: undefined,
     channelLostMidTurn: false,
+    claudeInitialized: false,
   };
   current = session;
   return { kind: 'acquired', session };

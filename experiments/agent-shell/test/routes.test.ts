@@ -36,6 +36,20 @@ async function postJson(
   );
 }
 
+// Polls the session JSONL until it contains exactly `n` `turn_ended`
+// lines (or times out at 5s). Used by multi-turn tests that need to
+// fence off "turn N is fully written" before sending turn N+1.
+async function waitForTurnEnded(logPath: string, n: number): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const text = await Bun.file(logPath).text();
+    const count = text.match(/"kind":"turn_ended"/g)?.length ?? 0;
+    if (count >= n) return;
+    await Bun.sleep(20);
+  }
+  throw new Error(`waitForTurnEnded(${n}) timed out`);
+}
+
 describe('routes', () => {
   it('POST /api/sessions { cwd: <tmp> } → 201 with session_id and starts log', async () => {
     const app = buildRoutes();
@@ -177,6 +191,67 @@ describe('routes', () => {
     expect(text).toContain('"kind":"cli_line_invalid"');
     expect(text).toContain('"kind":"session_failed"');
     expect(text).toMatch(/"kind":"turn_ended"[^\n]*"status":"failed"/);
+  });
+
+  // VIB-128 — multi-turn lifecycle. The mock fixture path doesn't
+  // reproduce the real "Session ID already in use" claude error (fixture
+  // replay ignores --session-id), but it DOES exercise the spawn-line
+  // logging + the `claudeInitialized` flag flip + the `resume` argument
+  // shape. Real-claude regression coverage is VIB-133's scope.
+  it('two consecutive turns: first uses --session-id (resume:false), second uses --resume (resume:true)', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    expect(r1.status).toBe(201);
+    const { session_id } = (await r1.json()) as { session_id: string };
+    const logPath = join(
+      process.env.AGENT_SHELL_SESSION_DIR!,
+      `${session_id}.jsonl`,
+    );
+
+    // Turn 1.
+    const turn1 = await postJson(
+      app,
+      `/api/sessions/${session_id}/messages`,
+      { text: 'first' },
+    );
+    expect(turn1.status).toBe(202);
+    await waitForTurnEnded(logPath, 1);
+
+    // Turn 2 — must succeed (no "session_active" 409, no spawn_failed).
+    const turn2 = await postJson(
+      app,
+      `/api/sessions/${session_id}/messages`,
+      { text: 'second' },
+    );
+    expect(turn2.status).toBe(202);
+    await waitForTurnEnded(logPath, 2);
+
+    // Inspect the spawn lines: exactly two, first with resume:false,
+    // second with resume:true. Argv presence is asserted as a sanity
+    // check on the AC ("spawn argv is logged to JSONL").
+    const text = await Bun.file(logPath).text();
+    const spawnLines = text
+      .split('\n')
+      .filter((l) => l.length > 0)
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((e) => e.kind === 'spawn');
+    expect(spawnLines.length).toBe(2);
+    expect(spawnLines[0]).toMatchObject({ resume: false });
+    expect(spawnLines[1]).toMatchObject({ resume: true });
+    // Argv is logged on both spawns and is a non-empty array.
+    for (const s of spawnLines) {
+      expect(Array.isArray(s.argv)).toBe(true);
+      expect((s.argv as unknown[]).length).toBeGreaterThan(0);
+    }
+
+    // Both turns ended successfully — no `session_failed` between them.
+    expect(text).not.toContain('"kind":"session_failed"');
+    // Two `turn_ended` lines, both `status: ready`.
+    const turnEndedLines = text
+      .split('\n')
+      .filter((l) => l.includes('"kind":"turn_ended"'));
+    expect(turnEndedLines.length).toBe(2);
+    for (const l of turnEndedLines) expect(l).toMatch(/"status":"ready"/);
   });
 
   it('POST /messages with empty text returns 400', async () => {

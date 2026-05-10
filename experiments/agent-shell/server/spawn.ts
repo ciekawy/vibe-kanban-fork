@@ -6,6 +6,14 @@ export interface SpawnOpts {
   prompt: string;
   sessionId?: string;
   model?: string;
+  // VIB-128 — when `true`, pass `--resume <sessionId>` instead of
+  // `--session-id <sessionId>`. The latter only works for the FIRST spawn
+  // of a given UUID; once claude has persisted the session to
+  // `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`, a second
+  // `--session-id <same-uuid>` errors with `Session ID already in use`.
+  // The route layer flips a per-agent-shell-session flag after the first
+  // successful spawn so subsequent turns use `--resume`.
+  resume?: boolean;
 }
 
 export interface SpawnHandle {
@@ -28,6 +36,11 @@ export interface SpawnHandle {
   // payload when the CLI exits non-zero without emitting a `result` line.
   // Returns `''` for the fixture path (no stderr produced).
   stderrTail(): string;
+  // VIB-128 — full argv used to spawn the CLI. Logged to the session
+  // JSONL on every spawn so a forensic trace shows exactly what we
+  // invoked. For fixture mode this is a synthetic descriptor (the
+  // fixture path) so the log line is meaningful for both modes.
+  argv: readonly string[];
 }
 
 const KILL_GRACE_MS = 2000;
@@ -43,7 +56,10 @@ export function spawnClaude(opts: SpawnOpts): SpawnHandle {
   return spawnRealClaude(opts);
 }
 
-function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
+// VIB-128 — pure argv constructor, exported for unit testability. Keeps
+// the resume / session-id branching covered by tests without spawning the
+// real `claude` binary (which would be flaky in CI).
+export function buildClaudeArgv(opts: SpawnOpts): string[] {
   const args = [
     '--print',
     '--verbose',
@@ -59,7 +75,27 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   // applies, which often skips thinking on trivial prompts.
   const effort = env.claudeEffort;
   if (effort) args.push('--effort', effort);
-  if (opts.sessionId) args.push('--session-id', opts.sessionId);
+  if (opts.sessionId) {
+    // VIB-128: `--session-id <uuid>` initialises a NEW session with the
+    // given UUID and persists it under `~/.claude/projects/<encoded-cwd>/
+    // <uuid>.jsonl`. Once that file exists, a second `--session-id
+    // <same-uuid>` invocation errors with `Session ID already in use`.
+    // For turns 2+ we use `--resume <uuid>` instead, which is the
+    // documented continuation path. The route layer flips
+    // `Session.claudeInitialized` after the first spawn returns, so
+    // this branch picks up automatically.
+    if (opts.resume) {
+      args.push('--resume', opts.sessionId);
+    } else {
+      args.push('--session-id', opts.sessionId);
+    }
+  }
+  return args;
+}
+
+function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
+  const args = buildClaudeArgv(opts);
+  const argv: readonly string[] = Object.freeze([env.claudeBin, ...args]);
 
   // stderr is piped so the route layer can surface the tail in a
   // `RunError` payload on non-zero exit (STORY-02 Scenario 5). The pipe
@@ -106,6 +142,7 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
     stdout: streamReader(proc.stdout as ReadableStream<Uint8Array>),
     exited,
     proc,
+    argv,
     stderrTail: () => stderrTail.read(),
     async cancel() {
       if (killed) return;
@@ -207,6 +244,9 @@ function spawnFromFixture(path: string): SpawnHandle {
   return {
     stdout: streamReader(stream),
     exited,
+    // Fixture mode argv — synthetic descriptor so the spawn-line log is
+    // meaningful in both modes without exposing private internals.
+    argv: Object.freeze(['<fixture>', path]),
     stderrTail: () => '',
     async cancel() {
       if (cancelled) return;

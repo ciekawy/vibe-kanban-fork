@@ -13,6 +13,7 @@ import {
 } from './runtime/useAgentShellRuntime.ts';
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
+import { SessionPicker } from './components/SessionPicker';
 
 export function App() {
   const [sessionVersion, setSessionVersion] = useState(0);
@@ -87,6 +88,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
             session: <code>{sessionId ?? '(creating…)'}</code>
             {state.isRunning && <span className="shell-running">running</span>}
           </div>
+          <SessionPicker currentSessionId={sessionId} />
         </header>
         <CwdBanner
           cwd={cwd}

@@ -2,7 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- VIB-132 — lock pinch-zoom. Matches the modern chat-app
+         convention (Slack, ChatGPT, Claude.ai). Without
+         `maximum-scale=1` / `user-scalable=no`, a stray pinch on iOS
+         Safari leaves the page zoomed with free directional scroll and
+         no auto-fit-back — flagged by VIB-126 user testing.
+         Trade-off: removes the OS pinch-zoom gesture, which is a real
+         a11y affordance for users who rely on page zoom. There is no
+         alternative reset/zoom affordance shipped here; if product
+         decides one is required, file a follow-up. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <title>agent-shell</title>
   </head>
   <body>

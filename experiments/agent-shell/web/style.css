@@ -16,6 +16,11 @@ body {
   background: #0b0d12;
   color: #e6e7ea;
   min-height: 100vh;
+  /* VIB-132 — `dvh` excludes the mobile browser's dynamic UI (URL bar +
+   * virtual keyboard), so the page never has to scroll past hidden
+   * chrome. The 100vh line above is the legacy fallback for browsers
+   * without dvh support; supporting browsers pick up this override. */
+  min-height: 100dvh;
 }
 
 .shell {
@@ -25,6 +30,10 @@ body {
   margin: 0 auto;
   padding: 0 1rem 1rem;
   min-height: 100vh;
+  /* VIB-132 — same fallback chain as body so the shell's flex column
+   * collapses against the dynamic viewport height (keyboard up → shell
+   * shrinks → composer stays in view) instead of the static one. */
+  min-height: 100dvh;
   /* VIB-121 — allow descendants to shrink below their content size so a
    * long token (UUID, URL, code line) cannot force the shell wider than
    * the viewport. */

@@ -12,7 +12,7 @@
     "test": "bun test test/*.test.ts",
     "pretest:e2e": "playwright install chromium",
     "test:e2e": "playwright test",
-    "test:e2e:real": "AGENT_SHELL_E2E_REAL_CLAUDE=1 playwright test --project=mock-real",
+    "test:e2e:real": "AGENT_SHELL_E2E_REAL_CLAUDE=1 playwright test --project=real-claude",
     "build:web": "vite build",
     "preview:web": "vite preview",
     "check": "bun run check:server && bun run check:web",

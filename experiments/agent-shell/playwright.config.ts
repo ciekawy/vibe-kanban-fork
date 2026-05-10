@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import { defineConfig } from '@playwright/test';
 
 // Three webServer modes, mutually exclusive at process level:
@@ -40,12 +41,46 @@ const REAL_BACKEND_PORT = 5381 + PORT_OFFSET;
 // real-Claude-capable backend and either hang or fail with confusing
 // selector misses. Playwright's `webServer` env only applies to a server
 // that *Playwright* spawns, not to one it inherits — so the safest fix
-// is to never inherit. The real-Claude smoke server can still reuse
-// (env-stable, expensive cold-start). See VIB-125 for the parallel
-// port-hijack DX docs.
-const reuseRealServer = !process.env.CI;
-
+// is to never inherit. See VIB-125 for the parallel port-hijack DX docs.
+//
+// VIB-133: the `real-claude` project (gated suite + smoke) ALSO never
+// reuses. Earlier the smoke alone was allowed to reuse outside CI, on
+// the rationale that a real-Claude dev server is expensive to bring up.
+// With the gated suite (multi-turn, reload-restore, cancel-mid-turn,
+// long-turn) the env-stability cost outweighs the cold-start saving:
+// `CLAUDE_EFFORT=high` and the absence of `AGENT_SHELL_MOCK_FIXTURE`
+// must be enforced for the route-layer assertions to be meaningful, and
+// reuse can't tell apart a server with the right env from one without.
 const RUN_REAL = !!process.env.AGENT_SHELL_E2E_REAL_CLAUDE;
+
+// VIB-133 R1 review: when `RUN_REAL=1` is set on a host without a
+// `claude` binary, Playwright still boots `realServer` (Bun + Vite cold
+// start) before any spec-level `test.skip(!isClaudeOnPath, ...)` runs —
+// because webServers spawn at config-evaluation time, not per-test. The
+// spec-level skip prevents test bodies from running but not the boot
+// cost. Gate the webServer here so a missing CLI also skips the boot.
+// Spec-level skips remain (defensive — handles e.g. a CLI that vanishes
+// between config eval and test run).
+function realClaudeBinaryAvailable(): boolean {
+  if (!RUN_REAL) return false;
+  const bin = process.env.CLAUDE_BIN ?? 'claude';
+  try {
+    execSync(`command -v ${bin}`, { stdio: 'ignore', shell: '/bin/sh' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const REAL_HAS_CLI = realClaudeBinaryAvailable();
+if (RUN_REAL && !REAL_HAS_CLI) {
+  // Surface the reason the run will be a no-op so it doesn't read as a
+  // mysterious "0 tests" CI failure.
+  console.warn(
+    `[playwright.config] AGENT_SHELL_E2E_REAL_CLAUDE=1 but ` +
+      `\`${process.env.CLAUDE_BIN ?? 'claude'}\` not on PATH — ` +
+      `webServer will not start; specs will self-skip via test.skip().`,
+  );
+}
 
 const successServer = {
   command: 'bun run dev',
@@ -85,25 +120,28 @@ const errorServer = {
   },
 };
 
-// VIB-112: real-Claude smoke. No `AGENT_SHELL_MOCK_FIXTURE` so the spawn
-// falls through to `spawnRealClaude`. `VITE_AGENT_SHELL_CWD` defaults to
-// `/tmp` so the page mounts a session immediately and Send is enabled
-// (URL-query `?cwd=` would also work but is not exercised here). Reuse
-// is allowed (outside CI) — the env shape is stable and a real-Claude
-// dev server is expensive to bring up, so reusing a hot one is a real
-// DX win without the mock-fixture footgun above.
+// VIB-112 / VIB-133: real-Claude server (smoke + gated suite). No
+// `AGENT_SHELL_MOCK_FIXTURE` so the spawn falls through to
+// `spawnRealClaude`. `VITE_AGENT_SHELL_CWD` defaults to `/tmp` so the
+// page mounts a session immediately and Send is enabled (URL-query
+// `?cwd=` would also work but is not exercised here).
+//
+// `CLAUDE_EFFORT=high` is set so the long-turn spec reliably stays in
+// the thinking phase past the historical 10s SSE-idle window (B1
+// regression test). It applies to all real-claude specs in this run;
+// the smoke spec is non-deterministic in any case and the higher effort
+// only adds a few seconds. Operators can override `CLAUDE_BIN`,
+// `CLAUDE_MODEL`, or `CLAUDE_EFFORT` from the calling environment.
 const realServer = {
   command: 'bun run dev',
   url: `http://localhost:${REAL_FRONTEND_PORT}`,
-  reuseExistingServer: reuseRealServer,
+  reuseExistingServer: false,
   timeout: 60_000,
   env: {
     AGENT_SHELL_FRONTEND_PORT: String(REAL_FRONTEND_PORT),
     AGENT_SHELL_BACKEND_PORT: String(REAL_BACKEND_PORT),
     VITE_AGENT_SHELL_CWD: '/tmp',
-    // Operators can override CLAUDE_BIN / CLAUDE_MODEL via the calling
-    // environment; we don't pin a model here so the user's installed
-    // CLI default applies.
+    CLAUDE_EFFORT: process.env.CLAUDE_EFFORT ?? 'high',
   },
 };
 
@@ -123,19 +161,33 @@ export default defineConfig({
     ['html', { outputFolder: 'playwright-report', open: 'never' }],
   ],
 
-  webServer: RUN_REAL ? [realServer] : [successServer, errorServer],
+  webServer: RUN_REAL
+    ? REAL_HAS_CLI
+      ? [realServer]
+      : []
+    : [successServer, errorServer],
 
   projects: RUN_REAL
     ? [
         {
-          name: 'mock-real',
-          testMatch: /real-claude-smoke\.spec\.ts/,
+          // VIB-133: project covers BOTH the original single-file smoke
+          // (`real-claude-smoke.spec.ts`) and the new gated suite under
+          // `real-claude/*.spec.ts` (multi-turn, reload-restore,
+          // cancel-mid-turn, long-turn). Single project so they share
+          // the realServer webServer + trace policy.
+          name: 'real-claude',
+          testMatch:
+            /(real-claude-smoke\.spec\.ts|real-claude\/.*\.spec\.ts)/,
+          // 120s per test — real Claude can comfortably take 60s on a
+          // single multi-step turn; the long-turn spec sets
+          // `test.setTimeout(180_000)` for its own larger budget.
+          timeout: 120_000,
           use: {
             baseURL: `http://localhost:${REAL_FRONTEND_PORT}`,
             browserName: 'chromium',
             // Trace ON (not retain-on-failure) so a green run is also
-            // scrubbable post-hoc — the smoke is a verification artifact,
-            // not a CI gate.
+            // scrubbable post-hoc — these tests are verification
+            // artifacts, not CI gates.
             trace: 'on',
           },
         },

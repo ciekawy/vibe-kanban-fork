@@ -20,6 +20,18 @@ export const env = {
       process.env.AGENT_SHELL_SESSION_DIR ?? resolve(repoRoot, '.sessions')
     );
   },
+  // VIB-137: optional second session directory pointing at a Vibe Kanban
+  // install's `sessions/` root (typically `~/.local/share/vibe-kanban/sessions`
+  // on Linux). When set, `GET /api/sessions` enumerates those directories
+  // alongside our native sessions, tagging each row with `source: 'vk' |
+  // 'native'`. VK sessions are read-only — `POST /api/sessions/:id/messages`
+  // returns 403 for any id resolved here. Undefined → VK import disabled
+  // (native-only behavior, identical to pre-VIB-137).
+  get vkSessionDir(): string | undefined {
+    const raw = process.env.AGENT_SHELL_VK_SESSION_DIR;
+    if (raw === undefined || raw === '') return undefined;
+    return raw;
+  },
   get claudeBin(): string {
     return process.env.CLAUDE_BIN ?? 'claude';
   },

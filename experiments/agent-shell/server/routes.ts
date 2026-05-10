@@ -17,6 +17,7 @@ import {
 } from './sessions.ts';
 import { Emitter } from './agui.ts';
 import { openSseChannel, type SseChannel } from './sse.ts';
+import { isVkSessionId, listVkSessions } from './vk-sessions.ts';
 import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
 
 export function buildRoutes(): Hono {
@@ -93,21 +94,27 @@ export function buildRoutes(): Hono {
     // status, and a `session_released` marker. The active in-memory
     // session (if any) overrides its disk-derived row with live status +
     // `lastActivityAt` so `running` shows up correctly.
+    //
+    // VIB-137 — when `env.vkSessionDir` is set, also enumerate the VK
+    // install's `sessions/` tree and merge those rows in with
+    // `source: 'vk'` (read-only). Native rows are tagged `source: 'native'`.
     const limit = clampLimit(c.req.query('limit'));
     const offset = clampOffset(c.req.query('offset'));
+
+    const summaries: SessionSummary[] = [];
 
     let entries: string[];
     try {
       entries = await readdir(env.sessionDir);
     } catch {
       // Directory doesn't exist (no sessions ever created on this host)
-      // → empty list. ENOENT is the expected "fresh install" path; any
-      // other readdir failure is also surfaced as an empty list rather
-      // than a 500 because the picker UI can degrade gracefully.
-      return c.json([]);
+      // → fall through to the VK merge below. ENOENT is the expected
+      // "fresh install" path; any other readdir failure also surfaces
+      // as an empty native list rather than a 500 because the picker
+      // UI can degrade gracefully.
+      entries = [];
     }
 
-    const summaries: SessionSummary[] = [];
     await Promise.all(
       entries.map(async (entry) => {
         if (!entry.endsWith('.jsonl')) return;
@@ -135,6 +142,25 @@ export function buildRoutes(): Hono {
             last_active_at: live.lastActivityAt,
           };
         }
+      }
+    }
+
+    // VIB-137 — VK session enumeration. We append after the native list
+    // and rely on the shared `last_active_at desc` sort to interleave;
+    // the native and VK dirs are independent so the chance of a UUID
+    // collision is astronomical. CODEX VIB-137 R1 flagged that the
+    // single-keyed `id` API is still inconsistent if it ever happens —
+    // GET would return two rows with the same id while POST /messages
+    // hits the native `get(id)` first and never reaches the read-only
+    // 403 branch. We resolve it the cheap way: deduplicate at the GET
+    // layer (native wins). Then the read-only contract is honored
+    // because no colliding VK row is ever exposed.
+    if (env.vkSessionDir) {
+      const nativeIds = new Set(summaries.map((s) => s.id));
+      const vk = await listVkSessions(env.vkSessionDir);
+      for (const v of vk) {
+        if (nativeIds.has(v.id)) continue;
+        summaries.push(v);
       }
     }
 
@@ -360,8 +386,17 @@ export function buildRoutes(): Hono {
   });
 
   app.post('/api/sessions/:id/messages', async (c) => {
-    const s = get(c.req.param('id'));
-    if (!s) return c.json({ error: 'session_not_found' }, 404);
+    const id = c.req.param('id');
+    const s = get(id);
+    if (!s) {
+      // VIB-137 — distinguish a VK-imported (read-only) id from a truly
+      // unknown one so the UI can surface a clear "this session is
+      // read-only" error rather than a generic 404.
+      if (env.vkSessionDir && (await isVkSessionId(env.vkSessionDir, id))) {
+        return c.json({ error: 'session_read_only', source: 'vk' }, 403);
+      }
+      return c.json({ error: 'session_not_found' }, 404);
+    }
     if (s.status !== 'ready') {
       return c.json({ error: 'session_busy', status: s.status }, 409);
     }
@@ -765,6 +800,10 @@ interface SessionSummary {
   // because once a session's slot is freed (DELETE / idle sweep) the JSONL
   // ends with `session_released` but the in-memory enum no longer applies.
   status: 'ready' | 'running' | 'failed' | 'released';
+  // VIB-137 — provenance flag for the picker UI. `native` rows come from
+  // `env.sessionDir` and are full read/write sessions; `vk` rows come from
+  // `env.vkSessionDir` (a Vibe Kanban install) and are read-only.
+  source: 'native' | 'vk';
 }
 
 const DEFAULT_LIST_LIMIT = 50;
@@ -838,5 +877,13 @@ async function summarizeSessionFile(
   let status: SessionSummary['status'] = 'ready';
   if (released) status = 'released';
   else if (lastTurnStatus === 'failed') status = 'failed';
-  return { id, cwd, started_at, last_active_at, turn_count, status };
+  return {
+    id,
+    cwd,
+    started_at,
+    last_active_at,
+    turn_count,
+    status,
+    source: 'native',
+  };
 }

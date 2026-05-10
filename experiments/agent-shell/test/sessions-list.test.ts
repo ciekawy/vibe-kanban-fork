@@ -100,7 +100,8 @@ describe('GET /api/sessions', () => {
 
     const list = body as Array<Record<string, unknown>>;
     expect(list.map((s) => s.id)).toEqual([ID_NEW, ID_MID, ID_OLD]);
-    // Field projection on the newest entry.
+    // Field projection on the newest entry. `source: 'native'` was added
+    // in VIB-137 alongside the optional `source: 'vk'` import path.
     expect(list[0]).toEqual({
       id: ID_NEW,
       cwd: '/repo-new',
@@ -108,6 +109,7 @@ describe('GET /api/sessions', () => {
       last_active_at: 9_000,
       turn_count: 0,
       status: 'ready',
+      source: 'native',
     });
     // ID_MID: turn_count includes BOTH summaries; status reflects the
     // most-recent `turn_ended.status` (the second turn — failed).

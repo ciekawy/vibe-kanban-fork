@@ -100,19 +100,43 @@ test('mobile: shell uses dvh-aware min-height (VIB-132)', async ({ page }) => {
 });
 
 test('mobile: cwd banner + composer + header fit a 375px viewport', async ({ page }) => {
-  // Force the cwd-banner branch by failing the initial session-create with
-  // a 400 cwd_not_found. The hook then clears resolvedCwd and renders the
-  // banner; we verify the responsive layout (banner row stacks, header
-  // wraps, no horizontal page scroll).
+  // Force the cwd-banner edit branch by failing the initial session-create
+  // with a 400 cwd_not_found. The hook then clears resolvedCwd and the
+  // banner derives `cwdMissing` true → edit mode; we verify the responsive
+  // layout (banner row stacks, header wraps, no horizontal page scroll).
   await page.goto('/?cwd=/__vib121_no_such_path__');
 
   const banner = page.getByTestId('cwd-banner');
   await expect(banner).toBeVisible({ timeout: 10_000 });
+  // VIB-131 — banner should be in edit mode here (no resolved cwd).
+  await expect(banner).toHaveAttribute('data-mode', 'edit');
 
   await expect(page.locator('.composer')).toBeVisible();
   await expect(page.locator('.shell-header')).toBeVisible();
 
-  await expectNoHorizontalPageScroll(page, 'cwd-banner mode');
+  await expectNoHorizontalPageScroll(page, 'cwd-banner edit mode');
+});
+
+test('mobile: compact-mode cwd banner is visible at 375px', async ({ page }) => {
+  // VIB-131 — the canonical regression. With the success-fixture's
+  // `VITE_AGENT_SHELL_CWD=/tmp` resolved at mount, the banner must
+  // render in compact mode (current cwd + Change button) and stay
+  // visible at iPhone-SE width without forcing horizontal page scroll.
+  // Pre-fix the banner only rendered when `cwdMissing` was true, so
+  // this scenario produced an invisible-banner UX (the bug surfaced
+  // in VIB-126 manual testing).
+  await page.goto('/');
+
+  const sessionCode = page.locator('.shell-session code');
+  await expect(sessionCode).not.toHaveText('(creating…)', { timeout: 10_000 });
+
+  const banner = page.getByTestId('cwd-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toHaveAttribute('data-mode', 'compact');
+  await expect(page.getByTestId('cwd-banner-current')).toBeVisible();
+  await expect(page.getByTestId('cwd-banner-change')).toBeVisible();
+
+  await expectNoHorizontalPageScroll(page, 'cwd-banner compact mode');
 });
 
 test('mobile: assistant bubble + tool-card code block stay within viewport', async ({ page }) => {

@@ -81,8 +81,26 @@ export interface UseAgentShellRuntimeResult {
   sseError: string | undefined;
   // True when no cwd is available from any source (prop / URL / localStorage
   // / env) AND the hook hasn't yet bound a session. The App uses this to
-  // render the in-banner cwd input (VIB-111).
+  // open the in-banner cwd input in edit mode (VIB-111).
   cwdMissing: boolean;
+  // VIB-131 — the currently-resolved cwd (or `undefined` when missing).
+  // Exposed so the banner can render in compact "current cwd + Change"
+  // mode for returning users whose cwd was auto-resolved from URL /
+  // localStorage / env. Without this the banner only ever appeared in
+  // the cwdMissing branch and there was no UI affordance to change it.
+  // This is the *saved* / *next-session* cwd — when the user changes it
+  // mid-session via setCwd, this updates immediately even though the
+  // running session is still bound to its original cwd.
+  cwd: string | undefined;
+  // VIB-131 — the cwd actually used when creating or restoring the
+  // running session (`undefined` until a session exists). Distinct from
+  // `cwd` so the banner can honestly display the active session's cwd
+  // in compact mode, with a pending indicator when `cwd !==
+  // activeSessionCwd` (i.e. user saved a new value but hasn't started
+  // a fresh session yet). Without this distinction the compact label
+  // `cwd: <path>` would lie after a save, displaying a value that won't
+  // take effect until the next "New session" remount.
+  activeSessionCwd: string | undefined;
   // Persist + apply a cwd from the in-banner input. Trims whitespace;
   // ignores empty strings. Triggers session creation on the next render.
   setCwd: (cwd: string) => void;
@@ -194,6 +212,13 @@ export function useAgentShellRuntime(
   const [createdSessionId, setCreatedSessionId] = useState<string | undefined>();
   const sessionId = propSessionId ?? createdSessionId;
   const [sseError, setSseError] = useState<string | undefined>();
+  // VIB-131 — the cwd that the active session was actually created or
+  // restored with. Set alongside createdSessionId on POST 201 / 409 (the
+  // cwd we sent) and on GET-restore success (read from response.cwd).
+  // Distinct from `resolvedCwd` so the banner can render the truth in
+  // compact mode and surface "saved but not yet applied" via a pending
+  // hint when the two diverge.
+  const [activeSessionCwd, setActiveSessionCwd] = useState<string | undefined>();
 
   // VIB-118 — read the URL once at mount. `opts.initialSessionId` (caller
   // prop) wins for testability. If neither is present, restore is skipped.
@@ -249,6 +274,18 @@ export function useAgentShellRuntime(
         const res = await fetch(`/api/sessions/${initialSessionId}`);
         if (aborted) return;
         if (res.ok) {
+          // VIB-131 — capture the server-side cwd so the banner's
+          // compact mode can show what the restored session actually
+          // uses (vs whatever the URL-/storage-/env-resolved cwd
+          // happened to be at this mount). The two can diverge if the
+          // user changed `?cwd=` between visits or cleared
+          // localStorage; the server-recorded value is the truth.
+          const body = (await res.json().catch(() => undefined)) as
+            | { cwd?: string }
+            | undefined;
+          if (typeof body?.cwd === 'string' && body.cwd) {
+            setActiveSessionCwd(body.cwd);
+          }
           setCreatedSessionId(initialSessionId);
           setSseError(undefined);
           setRestorePhase('done');
@@ -302,6 +339,11 @@ export function useAgentShellRuntime(
         if (res.ok) {
           const body = (await res.json()) as { session_id: string };
           setCreatedSessionId(body.session_id);
+          // VIB-131 — the cwd we POSTed is what the server bound. Stash
+          // it as the active-session cwd so subsequent saves (which
+          // mutate `resolvedCwd`) don't clobber the compact banner's
+          // display of the truly-active value.
+          setActiveSessionCwd(cwd);
           setSseError(undefined);
           // VIB-118: encode the new session id in the URL so reload
           // restores it instead of creating a fresh one. `replaceState`
@@ -314,7 +356,43 @@ export function useAgentShellRuntime(
           // by design in v0.1; the existing one is ours).
           const body = (await res.json()) as { session_id?: string };
           if (body.session_id) {
+            // VIB-131 R2 review fix: a 409 has two realistic sources —
+            // (a) StrictMode double-mount in the same tab (sent `cwd`
+            // matches the existing session) and (b) another tab/process
+            // having created the session first, possibly with a
+            // *different* cwd. The 409 body doesn't carry `cwd`, but
+            // the GET route does — fetch it before locking in the
+            // active-session cwd. Falling back to local `cwd` only on
+            // GET failure preserves correctness for case (a) when the
+            // backend hiccups; case (b) gets the truth.
+            //
+            // CRITICAL ORDERING — do the GET *before* `setCreatedSessionId`.
+            // `setCreatedSessionId` mutates a dep of this very effect, so
+            // React schedules a cleanup-then-rerun; the cleanup flips
+            // `aborted = true` and any post-GET setStates short-circuit.
+            // Resolving `resolvedActiveCwd` first, then dispatching both
+            // setStates in the same synchronous tick, keeps them batched
+            // and the active cwd lands deterministically. Hard-won
+            // earlier in this hook (see VIB-118 restore-phase init).
+            let resolvedActiveCwd: string = cwd;
+            try {
+              const gres = await fetch(`/api/sessions/${body.session_id}`);
+              if (aborted) return;
+              if (gres.ok) {
+                const gbody = (await gres.json().catch(() => undefined)) as
+                  | { cwd?: string }
+                  | undefined;
+                if (typeof gbody?.cwd === 'string' && gbody.cwd) {
+                  resolvedActiveCwd = gbody.cwd;
+                }
+              }
+            } catch {
+              if (aborted) return;
+              /* fall through with the local-cwd fallback already set */
+            }
+            if (aborted) return;
             setCreatedSessionId(body.session_id);
+            setActiveSessionCwd(resolvedActiveCwd);
             // Reflect the adopted id in the URL — same rationale as the
             // 201 path. Strict-mode-409 paths land here on the second
             // run; the first run already set it, but re-asserting is a
@@ -545,7 +623,19 @@ export function useAgentShellRuntime(
 
   // The cwd-missing case is now communicated via `cwdMissing` + the
   // in-banner input rendered by the App, not via `sseError` (VIB-111).
-  return { runtime, sessionId, state, sseError, cwdMissing, setCwd };
+  // VIB-131 — `cwd` (saved/resolved) and `activeSessionCwd` (the running
+  // session's actual cwd) are both exposed so the banner can render the
+  // truth in compact mode AND surface "saved but pending" honestly.
+  return {
+    runtime,
+    sessionId,
+    state,
+    sseError,
+    cwdMissing,
+    cwd,
+    activeSessionCwd,
+    setCwd,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────

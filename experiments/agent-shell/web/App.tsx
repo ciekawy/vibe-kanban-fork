@@ -23,8 +23,16 @@ export function App() {
 }
 
 function AppShell({ onNewSession }: { onNewSession: () => void }) {
-  const { runtime, sessionId, state, sseError, cwdMissing, setCwd } =
-    useAgentShellRuntime();
+  const {
+    runtime,
+    sessionId,
+    state,
+    sseError,
+    cwdMissing,
+    cwd,
+    activeSessionCwd,
+    setCwd,
+  } = useAgentShellRuntime();
 
   // "New session" path: best-effort DELETE the current session so the
   // server-side single-slot is freed before remount; the parent's key bump
@@ -80,7 +88,14 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
             {state.isRunning && <span className="shell-running">running</span>}
           </div>
         </header>
-        {cwdMissing && <CwdBanner onSubmit={setCwd} error={sseError} />}
+        <CwdBanner
+          cwd={cwd}
+          activeSessionCwd={activeSessionCwd}
+          cwdMissing={cwdMissing}
+          onSubmit={setCwd}
+          error={sseError}
+        />
+
         <MessageList />
         <ThinkingIndicator visible={showThinking} />
         <Composer
@@ -123,23 +138,71 @@ function ThinkingIndicator({ visible }: { visible: boolean }) {
   );
 }
 
-// Inline form rendered when no cwd is available from any source. Submit
-// persists to localStorage via `setCwd` and re-runs the session-create
-// effect on the next render.
+// Always-rendered banner. Two modes:
+//   1. Compact (default when `cwd` is set): shows the current cwd as a
+//      one-row summary with a Change button that switches to edit mode.
+//      This satisfies VIB-131 — returning users (with localStorage / env /
+//      URL cwd) can SEE and CHANGE the cwd. Pre-VIB-131 the banner only
+//      rendered when `cwdMissing` was true, so once a cwd was resolved
+//      there was no UI affordance to change it short of clearing
+//      localStorage by hand.
+//   2. Edit (default when `cwdMissing`, or after Change is clicked):
+//      shows the input + "Use this cwd" button. Submit persists via
+//      `setCwd` (writes localStorage, updates resolved cwd state).
+//
+// When the user changes the cwd while a session already exists, the new
+// value is saved but does NOT restart the session — the running session
+// is bound to the old cwd. The hint in edit mode tells the user to click
+// "New session" to apply, mirroring the existing session-create wiring.
+//
+// Edit mode auto-engages when `cwdMissing` flips true mid-session (e.g.
+// the server rejects a cwd with HTTP 400 and the hook clears it). This
+// means a returning user whose stored cwd is now invalid sees the input
+// without having to click anything.
 function CwdBanner({
+  cwd,
+  activeSessionCwd,
+  cwdMissing,
   onSubmit,
   error,
 }: {
+  cwd: string | undefined;
+  activeSessionCwd: string | undefined;
+  cwdMissing: boolean;
   onSubmit: (cwd: string) => void;
   error: string | undefined;
 }) {
-  const [value, setValue] = useState('');
+  // `userOpenedEdit` tracks whether the user explicitly asked to edit
+  // (Change clicked). Effective edit mode is derived: cwdMissing OR
+  // userOpenedEdit. Deriving — rather than syncing via useEffect — keeps
+  // the banner in lockstep with the hook's `cwdMissing` flag without
+  // tripping `react-hooks/set-state-in-effect` (the project enforces
+  // this rule strictly; see useAgentShellRuntime's restorePhase init).
+  const [userOpenedEdit, setUserOpenedEdit] = useState(false);
+  const editing = cwdMissing || userOpenedEdit;
+  // Pre-fill the input with the current value when entering edit mode so
+  // "Change" is a tweak, not a fresh start.
+  const [value, setValue] = useState(cwd ?? '');
+
   const submit = () => {
     const trimmed = value.trim();
     if (!trimmed) return;
     onSubmit(trimmed);
-    // Leave the input populated so a server-side rejection (cleared back to
-    // cwdMissing in the hook) shows the user what they last tried.
+    // Leave the input populated so a server-side rejection (which flips
+    // cwdMissing back to true in the hook) shows the user what they last
+    // tried. When the cwd was already set (changing, not setting initial),
+    // close the user-opened edit state so the banner collapses back to
+    // compact mode. The compact branch will display `activeSessionCwd`
+    // (unchanged by Save — the running session is still bound to it)
+    // alongside a pending-cwd hint pointing at the saved value, so the
+    // semantics stay honest after the collapse: the row reads as the
+    // active session's cwd plus an explicit "next: <saved>" badge. If
+    // the server rejects, cwdMissing flips true and the derived
+    // `editing` stays true regardless of userOpenedEdit, so the input
+    // re-appears without any further wiring on this side.
+    if (!cwdMissing) {
+      setUserOpenedEdit(false);
+    }
   };
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -147,10 +210,81 @@ function CwdBanner({
       submit();
     }
   };
+
+  // Compact mode — current cwd + Change button. Only rendered when a cwd
+  // is resolved AND the derived `editing` is false (i.e. cwd not missing
+  // AND user hasn't clicked Change).
+  //
+  // VIB-131 review fix: the displayed value is the *active* session cwd
+  // (what the running session was created/restored with), NOT the saved
+  // value in the resolution chain. They diverge when the user clicks
+  // Save in change-mode — `cwd` immediately reflects the new saved
+  // value but the running session is still bound to the old cwd until
+  // "New session" remounts. Pre-fix the compact label silently lied
+  // about which cwd was active; we now show the truth + an explicit
+  // pending hint when a saved-but-not-yet-applied value exists.
+  //
+  // Fallback: if no session has been created yet (transient mount
+  // window), display the resolved `cwd` — that's the value the
+  // upcoming POST will use, so it's accurate for that brief window.
+  const displayCwd = activeSessionCwd ?? cwd;
+  const pendingCwd =
+    activeSessionCwd && cwd && cwd !== activeSessionCwd ? cwd : undefined;
+  if (!editing && displayCwd) {
+    return (
+      <div
+        className="cwd-banner cwd-banner-compact"
+        data-testid="cwd-banner"
+        data-mode="compact"
+      >
+        <span className="cwd-banner-label">cwd:</span>
+        <code
+          className="cwd-banner-value"
+          data-testid="cwd-banner-current"
+        >
+          {displayCwd}
+        </code>
+        <button
+          type="button"
+          className="cwd-banner-change-btn"
+          onClick={() => {
+            // Pre-fill the input with the *saved* cwd (which equals the
+            // active session cwd in steady state, or the just-saved
+            // pending value if one exists) so a follow-up edit starts
+            // from the user's last intent rather than reverting it.
+            setValue(cwd ?? displayCwd);
+            setUserOpenedEdit(true);
+          }}
+          data-testid="cwd-banner-change"
+        >
+          Change
+        </button>
+        {pendingCwd && (
+          <span
+            className="cwd-banner-pending"
+            data-testid="cwd-banner-pending"
+          >
+            next: <code>{pendingCwd}</code> — click{' '}
+            <strong>New session</strong> to apply
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  // Edit mode — full input UI. Used for both "no cwd yet" (cwdMissing)
+  // and "user clicked Change" (cwd set, editing toggled true) cases.
+  const canCancel = !cwdMissing && !!cwd;
   return (
-    <div className="cwd-banner" data-testid="cwd-banner">
+    <div
+      className="cwd-banner"
+      data-testid="cwd-banner"
+      data-mode="edit"
+    >
       <p className="cwd-banner-prompt">
-        Set a working directory to start a session:
+        {cwdMissing
+          ? 'Set a working directory to start a session:'
+          : 'Change the working directory:'}
       </p>
       <div className="cwd-banner-row">
         <input
@@ -172,14 +306,37 @@ function CwdBanner({
           onClick={submit}
           disabled={!value.trim()}
         >
-          Use this cwd
+          {cwdMissing ? 'Use this cwd' : 'Save'}
         </button>
+        {canCancel && (
+          <button
+            type="button"
+            className="cwd-banner-cancel-btn"
+            onClick={() => {
+              setValue(cwd);
+              setUserOpenedEdit(false);
+            }}
+            data-testid="cwd-banner-cancel"
+          >
+            Cancel
+          </button>
+        )}
       </div>
       {error && <p className="cwd-banner-error err">{error}</p>}
       <p className="cwd-banner-hint">
-        Or pass <code>?cwd=/absolute/path</code> in the URL, or set{' '}
-        <code>VITE_AGENT_SHELL_CWD</code> before <code>bun run dev</code>.
-        The value is saved in <code>localStorage</code> for next time.
+        {cwdMissing ? (
+          <>
+            Or pass <code>?cwd=/absolute/path</code> in the URL, or set{' '}
+            <code>VITE_AGENT_SHELL_CWD</code> before <code>bun run dev</code>
+            . The value is saved in <code>localStorage</code> for next
+            time.
+          </>
+        ) : (
+          <>
+            Saved values apply on the next session. Click{' '}
+            <strong>New session</strong> below to use the updated cwd.
+          </>
+        )}
       </p>
     </div>
   );

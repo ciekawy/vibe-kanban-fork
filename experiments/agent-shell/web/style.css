@@ -151,6 +151,104 @@ body {
   border-radius: 3px;
   font-size: 0.95em;
 }
+/* VIB-131 — compact mode: a single-row summary that shows the current
+ * cwd value and an inline Change affordance. Rendered when a cwd has
+ * been resolved (URL / localStorage / env / prior input) and the user
+ * isn't actively editing. Kept visually tighter than edit mode so it's
+ * unobtrusive while always present at the top of the shell. */
+.cwd-banner-compact {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.7rem;
+  /* Same dotted-card visual as edit mode — only the row height differs. */
+  font-size: 0.82rem;
+  /* Allow the `<code>` value to wrap and the Change button to wrap below
+   * on very narrow viewports rather than force horizontal overflow. The
+   * VIB-121 viewport-fit rule applies here too. */
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cwd-banner-label {
+  color: #9aa0a6;
+  font-size: 0.78rem;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+}
+.cwd-banner-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: #0b0d12;
+  color: #cfe1ff;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-size: 0.85rem;
+  /* Long absolute paths break inside the box rather than push the row
+   * past the viewport. */
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.cwd-banner-change-btn {
+  padding: 0.25rem 0.65rem;
+  background: transparent;
+  color: #9aa0a6;
+  border: 1px solid #2a3f5a;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+/* VIB-131 — "saved but not yet applied" hint shown alongside the active
+ * cwd when the user has changed the saved value mid-session. The amber
+ * accent reads as a soft warning ("there's something pending"), distinct
+ * from the neutral grey of the active cwd row. Wraps to its own line on
+ * narrow viewports via the parent's flex-wrap. */
+.cwd-banner-pending {
+  flex-basis: 100%;
+  margin-top: 0.2rem;
+  color: #f5c97e;
+  font-size: 0.78rem;
+}
+.cwd-banner-pending code {
+  background: #0b0d12;
+  padding: 0.05rem 0.3rem;
+  border-radius: 3px;
+  font-size: 0.95em;
+  color: #f5c97e;
+  overflow-wrap: anywhere;
+}
+.cwd-banner-pending strong {
+  color: #cfe1ff;
+  font-weight: 600;
+}
+.cwd-banner-change-btn:hover {
+  background: #1f2a3d;
+  color: #cfe1ff;
+}
+.cwd-banner-change-btn:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+.cwd-banner-cancel-btn {
+  padding: 0.4rem 0.85rem;
+  background: transparent;
+  color: #9aa0a6;
+  border: 1px solid #2a2f3a;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.cwd-banner-cancel-btn:hover {
+  background: #1a1f2b;
+  color: #cfe1ff;
+}
+.cwd-banner-cancel-btn:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
 
 .thread {
   flex: 1;
@@ -553,9 +651,19 @@ body {
     flex-direction: column;
     align-items: stretch;
   }
-  .cwd-banner-btn {
-    /* Match the input's width when stacked. */
+  .cwd-banner-btn,
+  .cwd-banner-cancel-btn {
+    /* Match the input's width when stacked. VIB-131 — the cancel button
+     * (when in change-mode) follows the same stacking rule as the
+     * primary save button. */
     width: 100%;
+  }
+  /* VIB-131 — compact mode at narrow widths: keep the value on its own
+   * row above the Change button so a long path doesn't squeeze the
+   * button off-screen. The flex-wrap on the parent already allows this;
+   * giving the value `flex-basis: 100%` makes it deterministic. */
+  .cwd-banner-compact .cwd-banner-value {
+    flex-basis: 100%;
   }
   .bubble-user .bubble-body {
     /* Narrow viewports get more of the row width for legibility; desktop

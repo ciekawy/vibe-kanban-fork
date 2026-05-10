@@ -322,6 +322,13 @@ export function buildRoutes(): Hono {
     const text = typeof body?.text === 'string' ? body.text : '';
     if (!text) return c.json({ error: 'text_required' }, 400);
 
+    // VIB-136 — per-turn overrides for `--model` / `--effort`.
+    // `parseTurnOverrides` is exported from this module so the unit
+    // tests can prove forwarding semantics without round-tripping
+    // through the route + spawn-line log (which gives a synthetic
+    // argv in fixture mode). Round-1 review fix.
+    const { model, effort } = parseTurnOverrides(body);
+
     const runId = `turn-${randomUUID()}`;
     s.status = 'running';
     s.currentRunId = runId;
@@ -329,7 +336,7 @@ export function buildRoutes(): Hono {
     await s.log.append({ kind: 'turn_started', runId, text });
 
     // Fire-and-forget consumer loop; route returns 202 immediately.
-    void runTurn(s, text, runId).catch(async (err: unknown) => {
+    void runTurn(s, text, runId, { model, effort }).catch(async (err: unknown) => {
       await s.log
         .append({
           kind: 'turn_internal_error',
@@ -373,10 +380,58 @@ export function buildRoutes(): Hono {
   return app;
 }
 
+// VIB-136 — allow-lists shared with the UI selectors. Keeping these
+// tracker-side (not env-side) makes the route the single point of
+// validation for body fields, mirroring the existing `cwd` / `text`
+// validation pattern. The UI's `<select>` constrains the menu but a
+// hand-crafted POST could submit anything; the allow-list is the
+// security boundary. `'off'` is the sentinel that drops `--effort` for
+// the turn (see `buildClaudeArgv`).
+export const ALLOWED_MODELS: ReadonlySet<string> = new Set([
+  'claude-opus-4-7',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5-20251001',
+]);
+export const ALLOWED_EFFORTS: ReadonlySet<string> = new Set([
+  'off',
+  'low',
+  'medium',
+  'high',
+]);
+
+export interface TurnOverrides {
+  model: string | undefined;
+  effort: string | undefined;
+}
+
+// Pure body-to-overrides parser. Exported so the route's wiring can be
+// asserted directly (round-1 review fix — fixture-mode spawn argv was
+// synthetic, so the prior 202-only assertion didn't actually prove the
+// values reached the spawn path). Fail-soft: missing / non-string /
+// allow-list-miss / empty-string all return `undefined` for that field
+// → spawn falls back to env default.
+export function parseTurnOverrides(
+  body: Record<string, unknown> | undefined,
+): TurnOverrides {
+  const rawModel = body?.model;
+  const rawEffort = body?.effort;
+  return {
+    model:
+      typeof rawModel === 'string' && ALLOWED_MODELS.has(rawModel)
+        ? rawModel
+        : undefined,
+    effort:
+      typeof rawEffort === 'string' && ALLOWED_EFFORTS.has(rawEffort)
+        ? rawEffort
+        : undefined,
+  };
+}
+
 async function runTurn(
   s: Session,
   text: string,
   runId: string,
+  overrides: { model?: string; effort?: string } = {},
 ): Promise<void> {
   // Single sink writing every AG-UI event to BOTH the SSE channel (for the
   // live frontend) and the JSONL log (forensics + STORY-02 Scenario 7's
@@ -450,6 +505,12 @@ async function runTurn(
         prompt: text,
         sessionId: s.id,
         resume,
+        // VIB-136 — per-turn `--model` / `--effort` overrides forwarded
+        // from the request body. Already validated against the
+        // allow-list at the route entry; passing `undefined` for
+        // either preserves the prior env-default behavior.
+        model: overrides.model,
+        effort: overrides.effort,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

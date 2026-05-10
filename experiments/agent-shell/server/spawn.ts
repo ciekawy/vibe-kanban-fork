@@ -5,7 +5,13 @@ export interface SpawnOpts {
   cwd: string;
   prompt: string;
   sessionId?: string;
+  // VIB-136 — per-turn overrides for `--model` / `--effort`. When set,
+  // they win over the corresponding `CLAUDE_MODEL` / `CLAUDE_EFFORT`
+  // env defaults. `effort: 'off'` is a sentinel meaning "drop the flag
+  // for this turn even if the env has one set" (lets the operator
+  // disable forced reasoning from the UI without unsetting env vars).
   model?: string;
+  effort?: string;
   // VIB-128 — when `true`, pass `--resume <sessionId>` instead of
   // `--session-id <sessionId>`. The latter only works for the FIRST spawn
   // of a given UUID; once claude has persisted the session to
@@ -73,7 +79,15 @@ export function buildClaudeArgv(opts: SpawnOpts): string[] {
   // VIB-114: `--effort <level>` lets the operator force higher reasoning
   // budget (e.g. `high` / `max`). Without it the CLI's per-model default
   // applies, which often skips thinking on trivial prompts.
-  const effort = env.claudeEffort;
+  // VIB-136: per-turn `opts.effort` (from the UI selector) wins over the
+  // env default. The string `'off'` is a sentinel that drops `--effort`
+  // for this turn even when `CLAUDE_EFFORT` is set.
+  const effort =
+    opts.effort !== undefined
+      ? opts.effort === 'off'
+        ? undefined
+        : opts.effort
+      : env.claudeEffort;
   if (effort) args.push('--effort', effort);
   if (opts.sessionId) {
     // VIB-128: `--session-id <uuid>` initialises a NEW session with the

@@ -250,6 +250,59 @@ body {
   outline-offset: 1px;
 }
 
+/* VIB-136 — runtime selector banner: model + reasoning effort. Sits
+ * directly below the cwd banner and shares the same dark-card visual
+ * vocabulary so the two read as a single "session config" cluster.
+ * Compact, single-row layout on desktop; wraps on narrow viewports
+ * via the same `flex-wrap` rule used by the cwd-banner row. */
+.runtime-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem 0.75rem;
+  flex-wrap: wrap;
+  margin: 0.25rem 0 0.25rem;
+  padding: 0.4rem 0.7rem;
+  background: #1c2030;
+  border: 1px solid #2f3a55;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  min-width: 0;
+}
+.runtime-banner-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.runtime-banner-label {
+  color: #9aa0a6;
+  font-size: 0.78rem;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+}
+.runtime-banner-select {
+  padding: 0.2rem 0.4rem;
+  background: #0b0d12;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 0.82rem;
+  /* Native dropdown chrome differs across platforms; we accept the
+   * default arrow rather than restyle the control because the menu
+   * itself can't be themed cross-browser without a custom widget,
+   * which is out of scope for the PoC. */
+}
+.runtime-banner-select:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+.runtime-banner-hint {
+  color: #6a7280;
+  font-size: 0.76rem;
+  margin-left: auto;
+}
+
 .thread {
   flex: 1;
   display: flex;

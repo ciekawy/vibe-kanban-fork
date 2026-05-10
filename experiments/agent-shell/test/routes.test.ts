@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildRoutes } from '../server/routes.ts';
+import { buildRoutes, parseTurnOverrides } from '../server/routes.ts';
 import { _resetForTest } from '../server/sessions.ts';
 
 const FIXTURE = resolve(import.meta.dir, 'fixtures/simple-greeting.jsonl');
@@ -264,5 +264,122 @@ describe('routes', () => {
       {},
     );
     expect(r2.status).toBe(400);
+  });
+
+  // VIB-136 — accept the per-turn override fields without 400.
+  // The pure parser `parseTurnOverrides` is unit-tested below for
+  // exact semantics (round-1 review fix #2 — the previous 202-only
+  // assertion did not prove the parsed values reached the override
+  // path; the fixture-mode spawn argv is synthetic and identical
+  // for any input, so a downstream-argv assertion would not be
+  // discriminating either).
+  it('POST /messages with valid model + effort still 202s', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      {
+        text: 'hi',
+        model: 'claude-sonnet-4-6',
+        effort: 'low',
+      },
+    );
+    expect(r2.status).toBe(202);
+  });
+
+  it('POST /messages with unknown model + effort still 202s (fail-soft)', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const r2 = await postJson(
+      app,
+      `/api/sessions/${create.session_id}/messages`,
+      {
+        text: 'hi',
+        model: 'gpt-4o',
+        effort: 'maximum',
+      },
+    );
+    // Must NOT 400 — fail-soft: unknown values are dropped, env default
+    // applies. This mirrors `env.claudeEffort` validation.
+    expect(r2.status).toBe(202);
+  });
+});
+
+// VIB-136 — round-1 review fix #2: prove the body-to-overrides parsing
+// directly. The route's wiring just calls this helper and forwards the
+// result to `runTurn → spawnClaude → buildClaudeArgv`; the argv-side
+// branching is covered by `test/spawn.test.ts → buildClaudeArgv → per-
+// turn overrides`. So this describe block plus that describe block
+// constitute end-to-end coverage of the override path without needing
+// to monkey-patch `Bun.spawn`.
+describe('parseTurnOverrides (VIB-136)', () => {
+  it('accepts every allow-listed model exactly', () => {
+    for (const m of [
+      'claude-opus-4-7',
+      'claude-sonnet-4-6',
+      'claude-haiku-4-5-20251001',
+    ]) {
+      expect(parseTurnOverrides({ model: m }).model).toBe(m);
+    }
+  });
+
+  it('accepts every allow-listed effort exactly', () => {
+    for (const e of ['off', 'low', 'medium', 'high']) {
+      expect(parseTurnOverrides({ effort: e }).effort).toBe(e);
+    }
+  });
+
+  it('drops unknown model + effort values to undefined', () => {
+    expect(
+      parseTurnOverrides({ model: 'gpt-4o', effort: 'maximum' }),
+    ).toEqual({ model: undefined, effort: undefined });
+  });
+
+  it('returns undefined for both fields when body is empty', () => {
+    expect(parseTurnOverrides({})).toEqual({
+      model: undefined,
+      effort: undefined,
+    });
+  });
+
+  it('returns undefined for both fields when body is undefined', () => {
+    expect(parseTurnOverrides(undefined)).toEqual({
+      model: undefined,
+      effort: undefined,
+    });
+  });
+
+  it('drops empty-string values (treated like missing)', () => {
+    expect(parseTurnOverrides({ model: '', effort: '' })).toEqual({
+      model: undefined,
+      effort: undefined,
+    });
+  });
+
+  it('drops non-string values (number / null / object) defensively', () => {
+    expect(
+      parseTurnOverrides({
+        model: 42 as unknown as string,
+        effort: null as unknown as string,
+      }),
+    ).toEqual({ model: undefined, effort: undefined });
+    expect(
+      parseTurnOverrides({
+        model: { name: 'opus' } as unknown as string,
+        effort: ['high'] as unknown as string,
+      }),
+    ).toEqual({ model: undefined, effort: undefined });
+  });
+
+  it('parses model and effort independently (one valid, one invalid)', () => {
+    expect(
+      parseTurnOverrides({ model: 'claude-opus-4-7', effort: 'maximum' }),
+    ).toEqual({ model: 'claude-opus-4-7', effort: undefined });
+    expect(
+      parseTurnOverrides({ model: 'unknown', effort: 'high' }),
+    ).toEqual({ model: undefined, effort: 'high' });
   });
 });

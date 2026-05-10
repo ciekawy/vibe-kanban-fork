@@ -38,7 +38,14 @@ import {
   useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { applyAgUiEvent, initialState } from './reducer.ts';
 import type {
   AgUiEvent,
@@ -66,6 +73,14 @@ export interface UseAgentShellRuntimeOpts {
   // to the normal creation flow. When unset the hook reads the URL path
   // itself at mount time so callers don't have to opt in.
   initialSessionId?: string;
+  // VIB-136 — per-turn overrides forwarded with each `POST /messages`
+  // body. Allow-listed server-side; the route drops unknown values.
+  // The hook reads these via a ref captured each render, so a change
+  // to `model` / `effort` between turns is picked up by the next
+  // `onNew` invocation without re-creating the assistant-ui runtime
+  // (which would reset the message store).
+  model?: string;
+  effort?: string;
 }
 
 export interface UseAgentShellRuntimeResult {
@@ -201,6 +216,21 @@ export function useAgentShellRuntime(
     }
     setResolvedCwd(trimmed);
   }, []);
+
+  // VIB-136 — keep the latest model/effort selection available to
+  // `onNew` without re-creating the runtime when they change. A ref +
+  // effect (read at call time) is the canonical pattern for "pluck a
+  // current value into a stable callback" — the alternative (depending
+  // on `opts.model` / `opts.effort` in the `onNew` deps) would reset
+  // the assistant-ui runtime on every selector change, which would
+  // wipe the message store mid-conversation.
+  const overridesRef = useRef<{ model?: string; effort?: string }>({
+    model: opts.model,
+    effort: opts.effort,
+  });
+  useEffect(() => {
+    overridesRef.current = { model: opts.model, effort: opts.effort };
+  }, [opts.model, opts.effort]);
 
   const [state, dispatch] = useReducer(applyAgUiEvent, initialState);
   // `createdSessionId` is only set when we POST /api/sessions ourselves OR
@@ -561,10 +591,22 @@ export function useAgentShellRuntime(
         .map((p) => p.text ?? '')
         .join('');
       if (!text) return;
+      // VIB-136 — surface the current selector values with each turn.
+      // Round-1 review fix: omit `model` / `effort` entirely when the
+      // ref's value is `undefined` (== user has NOT explicitly chosen
+      // an override). This preserves the pre-VIB-136 path where a
+      // body without these fields lets the server fall back to its
+      // env / CLI defaults — sending `undefined` would JSON-serialise
+      // to a missing field, but conditional spread keeps the wire
+      // shape obvious to anyone reading the network panel.
+      const { model, effort } = overridesRef.current;
+      const payload: Record<string, string> = { text };
+      if (model !== undefined) payload.model = model;
+      if (effort !== undefined) payload.effort = effort;
       const res = await fetch(`/api/sessions/${sessionId}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         // 409 = session_busy (another turn in flight); 404 = session gone.

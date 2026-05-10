@@ -151,6 +151,63 @@ describe('spawnFromFixture (AGENT_SHELL_MOCK_DELAY_MS)', () => {
         expect(argv).toContain('high');
       }
     });
+
+    // VIB-136 — per-turn overrides for `--model` / `--effort` from the
+    // banner selectors. The argv builder must prefer `opts.model`/
+    // `opts.effort` over the corresponding env, and `effort: 'off'`
+    // must drop the flag entirely even when `CLAUDE_EFFORT` is set.
+    describe('per-turn model / effort overrides (VIB-136)', () => {
+      it('opts.model overrides CLAUDE_MODEL', () => {
+        process.env.CLAUDE_MODEL = 'sonnet';
+        const argv = buildClaudeArgv({
+          cwd: '/tmp',
+          prompt: 'p',
+          model: 'claude-opus-4-7',
+        });
+        const idx = argv.indexOf('--model');
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(argv[idx + 1]).toBe('claude-opus-4-7');
+        expect(argv).not.toContain('sonnet');
+      });
+
+      it('opts.effort overrides CLAUDE_EFFORT', () => {
+        process.env.CLAUDE_EFFORT = 'medium';
+        const argv = buildClaudeArgv({
+          cwd: '/tmp',
+          prompt: 'p',
+          effort: 'high',
+        });
+        const idx = argv.indexOf('--effort');
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(argv[idx + 1]).toBe('high');
+        expect(argv).not.toContain('medium');
+      });
+
+      it("opts.effort = 'off' drops --effort even when CLAUDE_EFFORT is set", () => {
+        process.env.CLAUDE_EFFORT = 'high';
+        const argv = buildClaudeArgv({
+          cwd: '/tmp',
+          prompt: 'p',
+          effort: 'off',
+        });
+        expect(argv).not.toContain('--effort');
+      });
+
+      it('falls back to env defaults when opts not provided', () => {
+        process.env.CLAUDE_MODEL = 'opus';
+        process.env.CLAUDE_EFFORT = 'medium';
+        const argv = buildClaudeArgv({ cwd: '/tmp', prompt: 'p' });
+        const m = argv.indexOf('--model');
+        expect(argv[m + 1]).toBe('opus');
+        const e = argv.indexOf('--effort');
+        expect(argv[e + 1]).toBe('medium');
+      });
+
+      it('omits --model when neither opts.model nor env is set', () => {
+        const argv = buildClaudeArgv({ cwd: '/tmp', prompt: 'p' });
+        expect(argv).not.toContain('--model');
+      });
+    });
   });
 
   it('SpawnHandle exposes argv for the fixture path', async () => {

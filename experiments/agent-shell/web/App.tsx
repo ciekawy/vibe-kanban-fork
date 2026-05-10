@@ -5,6 +5,7 @@
 import {
   useCallback,
   useState,
+  type ChangeEventHandler,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
@@ -15,6 +16,53 @@ import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
 import { SessionPicker } from './components/SessionPicker';
 
+// VIB-136 — model + reasoning-effort selectors persisted in
+// localStorage. State is `string | undefined`: `undefined` means the
+// operator has NOT explicitly chosen an override, so the POST body
+// omits the field and the server falls back to its env default
+// (`CLAUDE_MODEL` / `CLAUDE_EFFORT`) or the CLI default. Round-1
+// review fix — the prior version posted hardcoded UI defaults on every
+// untouched session, silently overriding env-based configuration.
+//
+// The selector menu includes an explicit "Default (env)" option at the
+// top so the user can also opt back to env after having chosen an
+// override; selecting it clears localStorage and resets state to
+// `undefined`.
+const MODEL_STORAGE_KEY = 'agent-shell-model';
+const EFFORT_STORAGE_KEY = 'agent-shell-effort';
+
+const MODEL_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'claude-opus-4-7', label: 'Opus 4.7' },
+  { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
+  { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' },
+];
+
+const EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+];
+
+// Reads a stored override from localStorage, returning `undefined`
+// when the value is missing, storage is disabled, or the value is no
+// longer in the allow-list. The `allowed` check guards against a
+// previously-shipped option being removed (`localStorage` carries
+// it forward across deploys; the dropdown won't show it anymore).
+function readStoredOverride(
+  key: string,
+  allowed: ReadonlyArray<string>,
+): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw && allowed.includes(raw)) return raw;
+  } catch {
+    /* storage disabled — treat as no override */
+  }
+  return undefined;
+}
+
 export function App() {
   const [sessionVersion, setSessionVersion] = useState(0);
   const newSession = useCallback(() => {
@@ -24,6 +72,63 @@ export function App() {
 }
 
 function AppShell({ onNewSession }: { onNewSession: () => void }) {
+  // VIB-136 — selector state lives at the App level so it survives the
+  // "New session" key bump on `<AppShell/>` *only by virtue of the
+  // remount restoring from localStorage* (the bump unmounts/remounts
+  // AppShell, so any state held inside is wiped). Reading from
+  // localStorage on each mount via the lazy initialiser keeps the
+  // UX consistent: the user's selection persists across new sessions
+  // AND across page reloads. Writing happens in the change handlers
+  // below — not in a useEffect — so we don't double-write on mount.
+  //
+  // Round-1 review fix: state is `string | undefined`. `undefined`
+  // means "no explicit choice yet" → the POST body omits the field
+  // and the server falls back to its env default. This preserves the
+  // pre-VIB-136 "no body fields → env defaults flow" path for every
+  // untouched session.
+  const [model, setModelState] = useState<string | undefined>(() =>
+    readStoredOverride(
+      MODEL_STORAGE_KEY,
+      MODEL_OPTIONS.map((o) => o.value),
+    ),
+  );
+  const [effort, setEffortState] = useState<string | undefined>(() =>
+    readStoredOverride(
+      EFFORT_STORAGE_KEY,
+      EFFORT_OPTIONS.map((o) => o.value),
+    ),
+  );
+
+  // `next === undefined` is the explicit "Default (env)" choice. It
+  // both clears state AND removes the stored value, so a subsequent
+  // page reload also lands back on the env default.
+  const setModel = useCallback((next: string | undefined) => {
+    setModelState(next);
+    if (typeof window === 'undefined') return;
+    try {
+      if (next === undefined) {
+        window.localStorage.removeItem(MODEL_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(MODEL_STORAGE_KEY, next);
+      }
+    } catch {
+      /* storage disabled — selection still applies for this tab */
+    }
+  }, []);
+  const setEffort = useCallback((next: string | undefined) => {
+    setEffortState(next);
+    if (typeof window === 'undefined') return;
+    try {
+      if (next === undefined) {
+        window.localStorage.removeItem(EFFORT_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(EFFORT_STORAGE_KEY, next);
+      }
+    } catch {
+      /* storage disabled — selection still applies for this tab */
+    }
+  }, []);
+
   const {
     runtime,
     sessionId,
@@ -33,7 +138,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     cwd,
     activeSessionCwd,
     setCwd,
-  } = useAgentShellRuntime();
+  } = useAgentShellRuntime({ model, effort });
 
   // "New session" path: best-effort DELETE the current session so the
   // server-side single-slot is freed before remount; the parent's key bump
@@ -96,6 +201,12 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
           cwdMissing={cwdMissing}
           onSubmit={setCwd}
           error={sseError}
+        />
+        <RuntimeSelectorBanner
+          model={model}
+          effort={effort}
+          onModelChange={setModel}
+          onEffortChange={setEffort}
         />
 
         <MessageList />
@@ -340,6 +451,79 @@ function CwdBanner({
           </>
         )}
       </p>
+    </div>
+  );
+}
+
+// VIB-136 — model + reasoning-effort selectors. Rendered inline in the
+// banner area below `CwdBanner`. Both selections are persisted to
+// localStorage on change (see `setModel` / `setEffort` in `AppShell`)
+// and forwarded with each `POST /messages` body via the runtime
+// hook's overrides ref. Changes apply on the *next* turn — the
+// running spawn keeps its original args, mirroring the cwd banner's
+// "applies on next session" semantics.
+//
+// Round-1 review fix: `undefined` is a first-class state. The DOM
+// `<select>` carries `''` (empty string) as the sentinel for the
+// "Default (env)" option; the change handler maps `''` → `undefined`
+// so untouched (or explicitly-default) sessions don't override env.
+const DEFAULT_OPTION_VALUE = '';
+
+function RuntimeSelectorBanner({
+  model,
+  effort,
+  onModelChange,
+  onEffortChange,
+}: {
+  model: string | undefined;
+  effort: string | undefined;
+  onModelChange: (v: string | undefined) => void;
+  onEffortChange: (v: string | undefined) => void;
+}) {
+  const handleChange = (
+    cb: (v: string | undefined) => void,
+  ): ChangeEventHandler<HTMLSelectElement> => (e) => {
+    const v = e.target.value;
+    cb(v === DEFAULT_OPTION_VALUE ? undefined : v);
+  };
+  return (
+    <div
+      className="runtime-banner"
+      data-testid="runtime-banner"
+    >
+      <label className="runtime-banner-field">
+        <span className="runtime-banner-label">model</span>
+        <select
+          className="runtime-banner-select"
+          value={model ?? DEFAULT_OPTION_VALUE}
+          onChange={handleChange(onModelChange)}
+          data-testid="runtime-banner-model"
+        >
+          <option value={DEFAULT_OPTION_VALUE}>Default (env)</option>
+          {MODEL_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="runtime-banner-field">
+        <span className="runtime-banner-label">effort</span>
+        <select
+          className="runtime-banner-select"
+          value={effort ?? DEFAULT_OPTION_VALUE}
+          onChange={handleChange(onEffortChange)}
+          data-testid="runtime-banner-effort"
+        >
+          <option value={DEFAULT_OPTION_VALUE}>Default (env)</option>
+          {EFFORT_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <span className="runtime-banner-hint">applies on next turn</span>
     </div>
   );
 }

@@ -142,22 +142,69 @@ export function buildRoutes(): Hono {
     return c.json(summaries.slice(offset, offset + limit));
   });
 
-  app.get('/api/sessions/:id', (c) => {
-    const s = get(c.req.param('id'));
-    if (!s) return c.json({ error: 'session_not_found' }, 404);
+  app.get('/api/sessions/:id', async (c) => {
+    const id = c.req.param('id');
+    const s = get(id);
+    if (s) {
+      return c.json({
+        session_id: s.id,
+        cwd: s.cwd,
+        status: s.status,
+        currentRunId: s.currentRunId,
+        lastActivityAt: s.lastActivityAt,
+        logPath: s.log.path,
+      });
+    }
+    // Not in memory — try disk. Released sessions are valid restore targets
+    // for the session picker (read-only history replay via ?replay=true on
+    // the /events route).
+    const diskPath = join(env.sessionDir, `${id}.jsonl`);
+    const summary = await summarizeSessionFile(diskPath, id);
+    if (!summary) return c.json({ error: 'session_not_found' }, 404);
     return c.json({
-      session_id: s.id,
-      cwd: s.cwd,
-      status: s.status,
-      currentRunId: s.currentRunId,
-      lastActivityAt: s.lastActivityAt,
-      logPath: s.log.path,
+      session_id: summary.id,
+      cwd: summary.cwd,
+      status: summary.status,
+      currentRunId: null,
+      lastActivityAt: summary.last_active_at,
+      logPath: diskPath,
     });
   });
 
   app.get('/api/sessions/:id/events', (c) => {
-    const s = get(c.req.param('id'));
-    if (!s) return c.json({ error: 'session_not_found' }, 404);
+    const id = c.req.param('id');
+    const s = get(id);
+
+    // Session not in memory — serve read-only history replay from disk.
+    // This is the path the session picker uses for released sessions.
+    // After emitting all historical events we send a synthetic RunFinished
+    // so the client reducer lands in a non-running state, then close the
+    // channel. The EventSource will attempt a reconnect; the reconnect
+    // (without ?replay=true) falls into the same branch and sends a minimal
+    // RunStarted+RunFinished so the client stays in a stable ready state.
+    if (!s) {
+      const diskPath = join(env.sessionDir, `${id}.jsonl`);
+      const wantsReplay = c.req.query('replay') === 'true';
+      return openSseChannel(c, {
+        async onReady(ch) {
+          if (wantsReplay) {
+            const historical = await readHistoricalAguiEvents(diskPath);
+            for (const ev of historical) {
+              if (ch.closed) break;
+              await ch.send(ev);
+            }
+          }
+          // Synthetic terminal so the reducer ends in a stable ready state.
+          if (!ch.closed) {
+            const runId = 'disk-restore-terminal';
+            await ch.send({ type: 'RunStarted', threadId: id, runId });
+            await ch.send({ type: 'RunFinished', runId, outcome: { type: 'success' } });
+          }
+          ch.close();
+        },
+        onClose() { /* read-only — no live tail to clean up */ },
+      });
+    }
 
     // VIB-129 — full history replay is gated by `?replay=true`. Without
     // it, the route falls through to the VIB-108 minimal-replay path

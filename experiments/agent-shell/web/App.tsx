@@ -13,7 +13,6 @@ import {
 } from './runtime/useAgentShellRuntime.ts';
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
-import type { ThreadMessage } from './runtime/types.ts';
 
 export function App() {
   const [sessionVersion, setSessionVersion] = useState(0);
@@ -60,12 +59,16 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
 
   const error = sseError ?? state.lastError;
 
-  // VIB-117: show a "thinking" indicator while a turn is in flight AND
-  // the assistant hasn't started producing parts yet. Once the first
-  // text/thinking/tool-call part lands the streaming content itself is
-  // the activity signal, so the indicator hides to avoid double-noise.
-  const showThinking =
-    state.isRunning && !assistantHasStartedStreaming(state.messages);
+  // VIB-117 + VIB-130: show a "thinking" indicator while a turn is in
+  // flight AND the current run has not yet produced any assistant content
+  // (text, thinking, or tool call). The reducer flips
+  // `currentRunHasContent` on the FIRST assistant content event of the
+  // current run and resets it on every real `RunStarted`, so this works
+  // correctly across multi-turn conversations — turn 2's indicator does
+  // not get suppressed by turn 1's leftover assistant message at the
+  // tail of `state.messages` (the original VIB-117 predicate had that
+  // bug; see VIB-130).
+  const showThinking = state.isRunning && !state.currentRunHasContent;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -90,20 +93,6 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
       </main>
     </AssistantRuntimeProvider>
   );
-}
-
-// True once the most-recent assistant message (i.e., the running one) has
-// at least one rendered part — text, thinking, or tool-call. Looks at the
-// tail because a turn always grows from the end; an earlier completed
-// assistant message in the thread would not satisfy "this turn started".
-function assistantHasStartedStreaming(messages: ThreadMessage[]): boolean {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (!m) continue;
-    if (m.role === 'user') return false;
-    if (m.role === 'assistant') return m.parts.length > 0;
-  }
-  return false;
 }
 
 // Inline activity indicator rendered between the message list and the

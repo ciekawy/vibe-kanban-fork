@@ -97,6 +97,10 @@ export function applyAgUiEvent(
         ...state,
         isRunning: isSessionInit ? state.isRunning : true,
         currentRunId: event.runId,
+        // VIB-130 — re-arm the activity-indicator visibility flag on every
+        // real turn start. Session-init is a no-op so a stale flag from
+        // before reconnect is preserved (matching the isRunning carve-out).
+        currentRunHasContent: isSessionInit ? state.currentRunHasContent : false,
         lastError: isSessionInit ? state.lastError : undefined,
       };
     }
@@ -153,6 +157,10 @@ export function applyAgUiEvent(
       const msg = state.messages[idx];
       if (msg === undefined) return state;
       if (msg.role === 'user') {
+        // The user-echo TextMessageContent is part of the run's wire
+        // protocol but is NOT assistant output — keep
+        // `currentRunHasContent` unchanged so the indicator stays on
+        // until the agent actually starts producing.
         const updated: ThreadMessage = {
           ...msg,
           text: msg.text + event.delta,
@@ -161,7 +169,13 @@ export function applyAgUiEvent(
       }
       const parts = appendOrExtendTextPart(msg.parts, event.delta);
       const updated: AssistantMessage = { ...msg, parts };
-      return { ...state, messages: replaceAt(state.messages, idx, updated) };
+      return {
+        ...state,
+        messages: replaceAt(state.messages, idx, updated),
+        // VIB-130 — first assistant text delta of the current run flips
+        // the indicator off; subsequent deltas are no-ops on this flag.
+        currentRunHasContent: true,
+      };
     }
 
     case 'TextMessageEnd':
@@ -186,7 +200,13 @@ export function applyAgUiEvent(
         ...msg,
         parts: [...msg.parts, tool],
       };
-      return { ...state, messages: replaceAt(messages, idx, updated) };
+      return {
+        ...state,
+        messages: replaceAt(messages, idx, updated),
+        // VIB-130 — a tool call is also "the agent has started", so the
+        // indicator hides even if no text has streamed yet.
+        currentRunHasContent: true,
+      };
     }
 
     case 'ToolCallArgs': {
@@ -256,7 +276,13 @@ function applyCustomEvent(
     if (msg === undefined || msg.role !== 'assistant') return state;
     const parts = appendOrExtendThinkingPart(msg.parts, delta);
     const updated: AssistantMessage = { ...msg, parts };
-    return { ...state, messages: replaceAt(messages, idx, updated) };
+    return {
+      ...state,
+      messages: replaceAt(messages, idx, updated),
+      // VIB-130 — thinking deltas count as "agent has started"; the
+      // indicator hides as soon as any content type begins streaming.
+      currentRunHasContent: true,
+    };
   }
   // 'run_cancelled' — RunFinished{cancelled} follows and does the work.
   // 'backend_reloaded' — display banner is T5/T6's job; reducer ignores.

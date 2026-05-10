@@ -341,6 +341,151 @@ describe('applyAgUiEvent — defensive drops', () => {
   });
 });
 
+describe('applyAgUiEvent — VIB-130 currentRunHasContent flag', () => {
+  // Anchors the activity-indicator visibility contract (`App.tsx`'s
+  // `showThinking = isRunning && !currentRunHasContent`). The reducer
+  // must:
+  //   1. Initialise `currentRunHasContent` to `false`.
+  //   2. Reset it to `false` on every real `RunStarted`.
+  //   3. Preserve it across a `session-init` replay (matching the
+  //      `isRunning` carve-out).
+  //   4. Flip it to `true` on the first assistant text delta, the first
+  //      tool-call start, and the first thinking delta of the run —
+  //      whichever lands first.
+  //   5. Treat the user-echo `TextMessageContent` as NOT content (the
+  //      indicator should still be on while the agent ramps up).
+
+  it('initial state has currentRunHasContent === false', () => {
+    expect(initialState.currentRunHasContent).toBe(false);
+  });
+
+  it('is false right after RunStarted with no assistant content yet', () => {
+    const state = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+    ]);
+    expect(state.isRunning).toBe(true);
+    expect(state.currentRunHasContent).toBe(false);
+  });
+
+  it('stays false through user-echo TextMessageContent', () => {
+    // The user-echo is the wire's record of what the user sent; it is
+    // NOT assistant output and must not flip the indicator off early.
+    const state = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+      { type: 'TextMessageStart', messageId: 'u1', role: 'user' },
+      { type: 'TextMessageContent', messageId: 'u1', delta: 'hello' },
+      { type: 'TextMessageEnd', messageId: 'u1' },
+    ]);
+    expect(state.currentRunHasContent).toBe(false);
+  });
+
+  it('flips to true on first assistant TextMessageContent', () => {
+    const state = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+      { type: 'TextMessageStart', messageId: 'a1', role: 'assistant' },
+      { type: 'TextMessageContent', messageId: 'a1', delta: 'hi' },
+    ]);
+    expect(state.currentRunHasContent).toBe(true);
+  });
+
+  it('flips to true on first ToolCallStart', () => {
+    // Tool-call-only assistant messages (Rule B) must also turn the
+    // indicator off — the agent has clearly started doing work.
+    const state = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+      { type: 'TextMessageStart', messageId: 'a1', role: 'assistant' },
+      {
+        type: 'ToolCallStart',
+        toolCallId: 'tc1',
+        toolCallName: 'Bash',
+        parentMessageId: 'a1',
+      },
+    ]);
+    expect(state.currentRunHasContent).toBe(true);
+  });
+
+  it('flips to true on first Custom{thinking} delta', () => {
+    const state = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+      { type: 'TextMessageStart', messageId: 'a1', role: 'assistant' },
+      {
+        type: 'Custom',
+        name: 'thinking',
+        value: { messageId: 'a1', delta: 'pondering' },
+      },
+    ]);
+    expect(state.currentRunHasContent).toBe(true);
+  });
+
+  it('resets to false on next real RunStarted (multi-turn — VIB-130 core)', () => {
+    // This is the original VIB-130 bug: after turn 1's assistant message
+    // landed in state.messages with content, the previous tail-walk
+    // predicate read `true` at the moment turn 2's RunStarted dispatched
+    // (before turn 2's user-TMS arrived), so the indicator was hidden
+    // for what should have been the visible window of turn 2.
+    const afterTurn1 = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+      { type: 'TextMessageStart', messageId: 'u1', role: 'user' },
+      { type: 'TextMessageContent', messageId: 'u1', delta: 'hi' },
+      { type: 'TextMessageEnd', messageId: 'u1' },
+      { type: 'TextMessageStart', messageId: 'a1', role: 'assistant' },
+      { type: 'TextMessageContent', messageId: 'a1', delta: 'hello' },
+      { type: 'TextMessageEnd', messageId: 'a1' },
+      { type: 'RunFinished', runId: 'r1', outcome: { type: 'success' } },
+    ]);
+    // After turn 1, isRunning is false. The flag's value at this point
+    // is irrelevant for the indicator (it's gated on isRunning) — it
+    // happens to be `true` because the run produced text. Verify that
+    // nothing prematurely flips it back.
+    expect(afterTurn1.isRunning).toBe(false);
+    expect(afterTurn1.currentRunHasContent).toBe(true);
+
+    // Turn 2 begins. The reducer MUST reset the flag here so the
+    // indicator re-arms.
+    const turn2Started = applyAgUiEvent(afterTurn1, {
+      type: 'RunStarted',
+      threadId: 't1',
+      runId: 'r2',
+    });
+    expect(turn2Started.isRunning).toBe(true);
+    expect(turn2Started.currentRunId).toBe('r2');
+    expect(turn2Started.currentRunHasContent).toBe(false);
+
+    // Turn 2's first assistant content delta flips it back on.
+    const turn2Streaming = reduce(
+      [
+        { type: 'TextMessageStart', messageId: 'u2', role: 'user' },
+        { type: 'TextMessageContent', messageId: 'u2', delta: 'again' },
+        { type: 'TextMessageEnd', messageId: 'u2' },
+        { type: 'TextMessageStart', messageId: 'a2', role: 'assistant' },
+        { type: 'TextMessageContent', messageId: 'a2', delta: 'world' },
+      ],
+      turn2Started,
+    );
+    expect(turn2Streaming.currentRunHasContent).toBe(true);
+  });
+
+  it('preserves the flag across a session-init replay (matches isRunning carve-out)', () => {
+    // SSE reconnect replays a synthetic `RunStarted{runId:"session-init"}`.
+    // It must NOT clobber the per-run flag — symmetric with the
+    // `isRunning` carve-out (otherwise a reconnect mid-turn would flash
+    // the indicator back on).
+    const mid = reduce([
+      { type: 'RunStarted', threadId: 't1', runId: 'r1' },
+      { type: 'TextMessageStart', messageId: 'a1', role: 'assistant' },
+      { type: 'TextMessageContent', messageId: 'a1', delta: 'hi' },
+    ]);
+    expect(mid.currentRunHasContent).toBe(true);
+    const afterReplay = applyAgUiEvent(mid, {
+      type: 'RunStarted',
+      threadId: 't1',
+      runId: 'session-init',
+    });
+    expect(afterReplay.isRunning).toBe(true);
+    expect(afterReplay.currentRunHasContent).toBe(true);
+  });
+});
+
 describe('applyAgUiEvent — repeated RunFinished is idempotent', () => {
   // Defensive: the emitter de-dupes terminal events, but a
   // backend-reload race could conceivably double-emit. The reducer

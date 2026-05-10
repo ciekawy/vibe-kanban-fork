@@ -12,11 +12,11 @@ import { cleanBackend, isExpected409Noise } from './_helpers';
 // `result.subtype: "error_during_execution"` lands ~1.4s in.
 //
 // The error fixture emits a single short text part ("Trying...") before
-// the error, so `assistantHasStartedStreaming` flips true once that part
-// arrives — at which point the indicator hides. The hide-on-RunError
-// contract is therefore "indicator stays hidden after the error event".
-// The pre-content visible window proves the wiring is live in the first
-// place.
+// the error, so the reducer flips `currentRunHasContent` to true on
+// that part (VIB-130) — at which point the indicator hides. The
+// hide-on-RunError contract is therefore "indicator stays hidden after
+// the error event". The pre-content visible window proves the wiring is
+// live in the first place.
 
 test.beforeEach(async ({ request, baseURL }) => {
   await cleanBackend(request, baseURL!);
@@ -63,9 +63,9 @@ test('activity indicator: hides on RunError', async ({ page }) => {
 
   // Post-RunError: indicator is hidden, Send is no longer aria-busy, Stop
   // is gone. (Note: indicator may have hidden earlier when the "Trying..."
-  // text part arrived — `assistantHasStartedStreaming` returns true once
-  // any part exists. The contract here is "hidden after the error", which
-  // both branches satisfy.)
+  // text part arrived — the reducer's `currentRunHasContent` flag flips
+  // true on the first assistant content event (VIB-130). The contract
+  // here is "hidden after the error", which both branches satisfy.)
   await expect(indicator).toHaveAttribute('data-visible', 'false', {
     timeout: 5_000,
   });

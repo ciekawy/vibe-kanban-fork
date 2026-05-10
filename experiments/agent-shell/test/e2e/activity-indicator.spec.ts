@@ -59,9 +59,10 @@ test('activity indicator: Send disables, indicator shows, both reset on RunFinis
 
   // Thinking indicator is rendered visible. Note: with the 200ms-paced
   // fixture the first assistant `Custom{thinking}` event lands ~600ms in,
-  // and our reducer's `appendOrExtendThinkingPart` adds a part — at which
-  // point our `assistantHasStartedStreaming` flips true and the indicator
-  // hides. So we only check it was visible at least once after dispatch.
+  // and the reducer flips `currentRunHasContent` to true on the first
+  // assistant content event of the run (VIB-130) — at which point the
+  // indicator hides. So we only check it was visible at least once after
+  // dispatch.
   await expect(indicator).toHaveAttribute('data-visible', 'true', {
     timeout: 1_500,
   });
@@ -100,8 +101,9 @@ test('activity indicator: Send disables, indicator shows, both reset on RunFinis
 //   2. **Pre-content guard**: asserts zero real assistant bubbles exist
 //      at click time (the optimistic placeholder is filtered out via the
 //      `:not([data-message-id^="__optimistic"])` selector). This rules out
-//      the alternate branch where `assistantHasStartedStreaming === true`
-//      already hid the indicator.
+//      the alternate branch where the reducer's `currentRunHasContent`
+//      flag (VIB-130) has already flipped and hidden the indicator on
+//      content arrival rather than on cancel.
 //   3. Clicks Stop.
 //   4. Asserts `aria-busy` clears on Send — proves `state.isRunning`
 //      actually flipped to false on `RunFinished{cancelled}`. Without
@@ -175,6 +177,102 @@ test('activity indicator: hides on cancel mid-turn', async ({ page }) => {
   // for an unrelated reason).
   await page.getByRole('textbox').fill('follow-up');
   await expect(sendBtn).toBeEnabled({ timeout: 5_000 });
+
+  expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
+});
+
+// VIB-130 — locks the regression that hid the indicator on turn 2+.
+//
+// Pre-fix, `App.tsx` derived indicator visibility by walking
+// `state.messages` from the tail and treating any prior assistant
+// message with `parts.length > 0` as "content has started." On turn 2's
+// `RunStarted`, the previous turn's completed assistant message was
+// still the tail (the new user message hadn't dispatched into the
+// reducer yet), so the predicate misfired and the indicator was hidden
+// during what should have been the visible window of turn 2.
+//
+// Post-fix, the reducer tracks `currentRunHasContent` per-run (reset to
+// `false` on every real `RunStarted`, flipped to `true` on the first
+// assistant text/thinking/tool-call delta of the run). The indicator
+// visibility predicate is now `isRunning && !currentRunHasContent`,
+// which is identity-independent of `state.messages`.
+//
+// Note on the mock fixture: `turn-with-tool.jsonl` has a hardcoded
+// assistant `message.id = "msg_e2e"`. The reducer's idempotent
+// TextMessageStart rule means turn 2's replay does NOT create a new
+// assistant message — turn 2's deltas append to the existing one. That
+// produces an unusual visual UX (one growing assistant bubble across
+// two turns) but the indicator behavior is still cleanly testable: the
+// flag toggles correctly across the two `RunStarted` events because
+// the reducer's flag logic doesn't depend on message identity.
+// Multi-turn UX coverage with two distinct assistant bubbles lives in
+// `test/e2e/real-claude/multi-turn.spec.ts` (gated behind the real-CLI
+// suite).
+test('activity indicator: re-arms on every turn (VIB-130 multi-turn regression)', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !isExpected409Noise(m)) {
+      consoleErrors.push(m.text());
+    }
+  });
+
+  await page.goto('/');
+
+  const sessionCode = page.locator('.shell-session code');
+  await expect(sessionCode).not.toHaveText('(creating…)', { timeout: 10_000 });
+
+  const sendBtn = page.getByTestId('composer-send');
+  const indicator = page.getByTestId('thinking-indicator');
+  const stopBtn = page.getByRole('button', { name: 'Stop' });
+  const textarea = page.getByRole('textbox');
+
+  // ── Turn 1 ──────────────────────────────────────────────────────────
+  await textarea.fill('first turn');
+  await expect(sendBtn).toBeEnabled({ timeout: 5_000 });
+  await sendBtn.click();
+
+  // Indicator visible at start of turn 1.
+  await expect(indicator).toHaveAttribute('data-visible', 'true', {
+    timeout: 1_500,
+  });
+
+  // Wait for turn 1 to complete: indicator hides + Stop hides + aria-busy
+  // clears. Don't pin to a specific assistant-bubble selector here —
+  // turn 2 will replay against the same fixture and produce
+  // appended-content rather than a fresh bubble.
+  await expect(indicator).toHaveAttribute('data-visible', 'false', {
+    timeout: 10_000,
+  });
+  await expect(stopBtn).toBeHidden({ timeout: 5_000 });
+  await expect(sendBtn).not.toHaveAttribute('aria-busy', 'true');
+
+  // ── Turn 2 — the regression case ─────────────────────────────────────
+  // Re-fill the textarea (the composer clears it on send; otherwise the
+  // empty-text branch would keep Send disabled — see CLAUDE.md "Send
+  // button has multiple disable causes").
+  await textarea.fill('second turn');
+  await expect(sendBtn).toBeEnabled({ timeout: 5_000 });
+  await sendBtn.click();
+
+  // Pre-fix this assertion failed: the indicator was suppressed because
+  // the predicate read the tail of `state.messages` and saw turn 1's
+  // assistant message with content. Post-fix the reducer's
+  // `currentRunHasContent` flag has been reset to `false` by turn 2's
+  // `RunStarted`, so the indicator re-arms.
+  await expect(indicator).toHaveAttribute('data-visible', 'true', {
+    timeout: 1_500,
+  });
+  await expect(sendBtn).toBeDisabled();
+  await expect(stopBtn).toBeVisible({ timeout: 1_000 });
+
+  // Indicator hides on the first content delta of turn 2 (same as turn
+  // 1). Then the run terminates and Stop hides.
+  await expect(indicator).toHaveAttribute('data-visible', 'false', {
+    timeout: 10_000,
+  });
+  await expect(stopBtn).toBeHidden({ timeout: 10_000 });
 
   expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
 });

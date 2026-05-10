@@ -103,6 +103,15 @@ export type RuntimeState = {
   // The synthetic `session-init` runId IS recorded here for diagnostic
   // but does NOT flip `isRunning` — see reducer carve-out.
   currentRunId?: string;
+  // VIB-130 — `true` once the current run has produced ANY assistant
+  // content (text delta, thinking delta, or tool call). Reset to `false`
+  // on each real `RunStarted` so the activity indicator re-arms on every
+  // turn — the prior "walk messages from tail" predicate misfired on
+  // turn 2+ because the previous turn's completed assistant message was
+  // still the tail at the moment the new `RunStarted` landed (and the
+  // user message hadn't been dispatched into the reducer yet). Anchoring
+  // the visibility to a per-run flag eliminates that race entirely.
+  currentRunHasContent: boolean;
   // Last `RunError.message`. Cleared on next real `RunStarted` (so a
   // successful retry hides the banner) or after a 5s hook-owned timeout.
   lastError?: string;
@@ -111,6 +120,7 @@ export type RuntimeState = {
 export const initialState: RuntimeState = {
   messages: [],
   isRunning: false,
+  currentRunHasContent: false,
 };
 
 export type AgUiEventType = AgUiEvent['type'];

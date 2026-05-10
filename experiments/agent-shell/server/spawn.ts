@@ -97,6 +97,18 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   const args = buildClaudeArgv(opts);
   const argv: readonly string[] = Object.freeze([env.claudeBin, ...args]);
 
+  // VIB-134 — surface the exact argv we are about to invoke on every
+  // spawn. Pairs with the JSONL `kind: 'spawn'` line in `routes.ts` for
+  // forensic visibility, but lives at the process boundary so it shows
+  // up in the operator-visible server log without needing to tail the
+  // session JSONL. Critical for confirming `--effort <level>` (and
+  // future passthrough flags) actually reach the CLI.
+  //
+  // Uses the already-built `argv` (which begins with `env.claudeBin`)
+  // rather than a hardcoded `claude`, so an overridden `CLAUDE_BIN`
+  // (e.g. `/usr/local/bin/claude-canary`) is faithfully reflected.
+  console.log(`[agent-shell] spawning: ${argv.join(' ')}`);
+
   // stderr is piped so the route layer can surface the tail in a
   // `RunError` payload on non-zero exit (STORY-02 Scenario 5). The pipe
   // is drained in the background — if it stayed unread, a chatty CLI

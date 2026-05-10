@@ -104,6 +104,26 @@ describe('spawnFromFixture (AGENT_SHELL_MOCK_DELAY_MS)', () => {
       expect(argv).not.toContain('--resume');
     });
 
+    // VIB-134 — focused regression: CLAUDE_EFFORT=high must propagate as
+    // an adjacent `--effort high` pair in argv. Bug surface was every
+    // turn_summary showing `had_thinking: false` despite `CLAUDE_EFFORT`
+    // being set in the server env; this test pins down the argv shape
+    // independently of the broader base-flags assertion below so a
+    // regression in the effort getter alone fails this specific test.
+    it('VIB-134: CLAUDE_EFFORT=high produces adjacent --effort high in argv', () => {
+      process.env.CLAUDE_EFFORT = 'high';
+      const argv = buildClaudeArgv({ cwd: '/tmp', prompt: 'p' });
+      const idx = argv.indexOf('--effort');
+      expect(idx).toBeGreaterThanOrEqual(0);
+      expect(argv[idx + 1]).toBe('high');
+    });
+
+    it('VIB-134: unset CLAUDE_EFFORT omits --effort entirely', () => {
+      delete process.env.CLAUDE_EFFORT;
+      const argv = buildClaudeArgv({ cwd: '/tmp', prompt: 'p' });
+      expect(argv).not.toContain('--effort');
+    });
+
     it('keeps base flags + model + effort regardless of resume mode', () => {
       process.env.CLAUDE_MODEL = 'sonnet';
       process.env.CLAUDE_EFFORT = 'high';

@@ -49,7 +49,9 @@ test('activity indicator: hides on RunError', async ({ page }) => {
   await expect(indicator).toHaveAttribute('data-visible', 'true', {
     timeout: 1_500,
   });
-  await expect(sendBtn).toBeDisabled();
+  // VIB-151 — Send stays enabled while running; `data-mode="pending"` is
+  // the running-state probe.
+  await expect(sendBtn).toHaveAttribute('data-mode', 'pending');
 
   // Wait for the error to land — the assistant bubble flips to
   // incomplete{error} and `.bubble-error` is rendered (per MessageList.tsx).
@@ -61,15 +63,16 @@ test('activity indicator: hides on RunError', async ({ page }) => {
   await expect(errorEl).toBeVisible({ timeout: 5_000 });
   await expect(errorEl).toContainText('forced error');
 
-  // Post-RunError: indicator is hidden, Send is no longer aria-busy, Stop
-  // is gone. (Note: indicator may have hidden earlier when the "Trying..."
-  // text part arrived — the reducer's `currentRunHasContent` flag flips
-  // true on the first assistant content event (VIB-130). The contract
-  // here is "hidden after the error", which both branches satisfy.)
+  // Post-RunError: indicator is hidden, Send flips back to
+  // `data-mode="send"`, Stop is gone. (Note: indicator may have hidden
+  // earlier when the "Trying..." text part arrived — the reducer's
+  // `currentRunHasContent` flag flips true on the first assistant
+  // content event (VIB-130). The contract here is "hidden after the
+  // error", which both branches satisfy.)
   await expect(indicator).toHaveAttribute('data-visible', 'false', {
     timeout: 5_000,
   });
-  await expect(sendBtn).not.toHaveAttribute('aria-busy', 'true');
+  await expect(sendBtn).toHaveAttribute('data-mode', 'send');
   await expect(page.getByRole('button', { name: 'Stop' })).toBeHidden();
 
   // Send re-enables once we re-fill the textarea (the composer cleared

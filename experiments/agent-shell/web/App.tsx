@@ -138,6 +138,8 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     cwd,
     activeSessionCwd,
     setCwd,
+    submitPending,
+    cancelPending,
   } = useAgentShellRuntime({ model, effort });
 
   // "New session" path: best-effort DELETE the current session so the
@@ -211,15 +213,91 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
 
         <MessageList />
         <ThinkingIndicator visible={showThinking} />
+        <PendingBanner
+          pending={state.pendingMessages}
+          onCancel={cancelPending}
+        />
         <Composer
           isRunning={state.isRunning}
           sessionReady={!!sessionId}
           cwdMissing={cwdMissing}
           error={error}
           onNewSession={handleNewSession}
+          onSendPending={submitPending}
         />
       </main>
     </AssistantRuntimeProvider>
+  );
+}
+
+// VIB-151 — soft mid-turn interrupt pending banner. Renders between the
+// thinking indicator and the composer. One row per buffered message
+// (FIFO from `state.pendingMessages`); each row carries the message
+// preview and a Cancel button that DELETE-s the entry from the server
+// queue. The server is the source of truth — the row disappears when
+// `MidTurnCanceled` (cancel path) or `MidTurnDelivered` (boundary drain
+// path) lands on SSE; we do NOT optimistically remove client-side. Empty
+// pending → renders nothing (zero-height) so the layout doesn't shift
+// for normal idle/running flows.
+//
+// Heading text: "Pending — will deliver at next turn boundary" — matches
+// the C3 §3 Model B contract surfaced to the user. The hint reminds them
+// that drain happens at turn end (not tool-call boundary; that's VIB-48
+// v0.2).
+function PendingBanner({
+  pending,
+  onCancel,
+}: {
+  pending: readonly { id: string; text: string; ts: number }[];
+  onCancel: (pendingId: string) => void | Promise<void>;
+}) {
+  if (pending.length === 0) {
+    return (
+      <div
+        className="pending-banner pending-banner-empty"
+        data-testid="pending-banner"
+        data-pending-count="0"
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <div
+      className="pending-banner"
+      data-testid="pending-banner"
+      data-pending-count={pending.length}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="pending-banner-header">
+        <span className="pending-banner-title">
+          Pending — will deliver at next turn boundary
+        </span>
+        <span className="pending-banner-count">({pending.length})</span>
+      </div>
+      <ul className="pending-banner-list">
+        {pending.map((p) => (
+          <li
+            key={p.id}
+            className="pending-banner-row"
+            data-testid="pending-row"
+            data-pending-id={p.id}
+          >
+            <span className="pending-banner-text">{p.text}</span>
+            <button
+              type="button"
+              className="pending-banner-cancel"
+              onClick={() => void onCancel(p.id)}
+              data-testid="pending-cancel"
+              aria-label="Cancel pending message"
+              title="Remove from queue (no message will be delivered)"
+            >
+              Cancel
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

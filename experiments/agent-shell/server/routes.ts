@@ -400,6 +400,14 @@ export function buildRoutes(): Hono {
     if (s.status !== 'ready') {
       return c.json({ error: 'session_busy', status: s.status }, 409);
     }
+    // VIB-151 R1 — refuse during the synchronous lock window spanning
+    // a pending-drain (between `runTurn`'s finally setting status='ready'
+    // and the wrapper flipping it back to 'running' for the drained
+    // turn). Without this, a POST landing in that window slips through
+    // and starts a second `runTurnLoop` concurrently with the drain.
+    if (s.drainInProgress) {
+      return c.json({ error: 'session_busy', status: 'running' }, 409);
+    }
     const body = await safeJson(c);
     const text = typeof body?.text === 'string' ? body.text : '';
     if (!text) return c.json({ error: 'text_required' }, 400);
@@ -417,21 +425,82 @@ export function buildRoutes(): Hono {
     touch(s);
     await s.log.append({ kind: 'turn_started', runId, text });
 
-    // Fire-and-forget consumer loop; route returns 202 immediately.
-    void runTurn(s, text, runId, { model, effort }).catch(async (err: unknown) => {
-      await s.log
-        .append({
-          kind: 'turn_internal_error',
-          runId,
-          message: String(err),
-        })
-        .catch(() => undefined);
-      s.status = 'failed';
-      s.activeProc = undefined;
-      s.currentRunId = undefined;
-    });
+    // Fire-and-forget turn loop. The wrapper drains `pendingMessages` at
+    // each successful turn boundary (VIB-151 / C3 §3 Model B); the route
+    // returns 202 immediately so the client sees a "running" state on the
+    // initial POST and observes drain transitions purely via SSE events.
+    void runTurnLoop(s, text, runId, { model, effort }).catch(
+      async (err: unknown) => {
+        await s.log
+          .append({
+            kind: 'turn_internal_error',
+            runId,
+            message: String(err),
+          })
+          .catch(() => undefined);
+        s.status = 'failed';
+        s.activeProc = undefined;
+        s.currentRunId = undefined;
+      },
+    );
 
     return c.json({ session_id: s.id, runId, status: 'running' }, 202);
+  });
+
+  // VIB-151 — POST a mid-turn user message into the soft-interrupt buffer.
+  // Accepted ONLY when a turn is in flight (`status === 'running'`); when
+  // idle the client should POST `/messages` instead. The endpoint is the
+  // one explicit way to enqueue while a turn is running — the composer's
+  // Send button switches to this path automatically when `isRunning`.
+  app.post('/api/sessions/:id/pending', async (c) => {
+    const id = c.req.param('id');
+    const s = get(id);
+    if (!s) return c.json({ error: 'session_not_found' }, 404);
+    if (s.status !== 'running') {
+      // No running turn → there's no boundary to drain at. The client
+      // should retry via `POST /messages` once it sees `RunFinished`.
+      return c.json({ error: 'no_running_turn', status: s.status }, 409);
+    }
+    const body = await safeJson(c);
+    // VIB-151 R1 — trim server-side. The composer already trims pre-
+    // submit, but the server is the authoritative validator (a hand-
+    // crafted `POST` with `"   "` would otherwise enter the buffer
+    // and be delivered to the LLM as whitespace-only content).
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) return c.json({ error: 'text_required' }, 400);
+
+    const pendingId = `pending-${randomUUID()}`;
+    const ts = Date.now();
+    s.pendingMessages.push({ id: pendingId, text, ts });
+    touch(s);
+    await emitMidTurnEvent(s, {
+      type: 'MidTurnPending',
+      pendingId,
+      text,
+      ts,
+    });
+    return c.json({ pendingId, ts }, 202);
+  });
+
+  // VIB-151 — cancel a pending mid-turn entry before the boundary drain.
+  // Idempotent: a missing id returns `{removed: false}` rather than 404 so
+  // a double-click on the banner's Cancel button doesn't surface an error.
+  // After the drain has already fired (MidTurnDelivered observed), the
+  // entry no longer exists and the cancel becomes a no-op the same way.
+  app.delete('/api/sessions/:id/pending/:pendingId', async (c) => {
+    const id = c.req.param('id');
+    const pendingId = c.req.param('pendingId');
+    const s = get(id);
+    if (!s) return c.json({ error: 'session_not_found' }, 404);
+    const idx = s.pendingMessages.findIndex((p) => p.id === pendingId);
+    if (idx < 0) return c.json({ ok: true, removed: false });
+    s.pendingMessages.splice(idx, 1);
+    touch(s);
+    await emitMidTurnEvent(s, {
+      type: 'MidTurnCanceled',
+      pendingId,
+    });
+    return c.json({ ok: true, removed: true });
   });
 
   app.post('/api/sessions/:id/cancel', async (c) => {
@@ -507,6 +576,91 @@ export function parseTurnOverrides(
         ? rawEffort
         : undefined,
   };
+}
+
+// VIB-151 — server-side turn loop: runs the initial turn, then drains
+// `pendingMessages` at each successful boundary and re-enters with the
+// concatenated `[USER MID-TURN] <ISO8601> <text>` prompt per C3 §3 Model B.
+//
+// The loop terminates when any of:
+//   • the previous turn outcome was `failed` or `cancelled` (preserve
+//     pending so the user decides — manual retry, or DELETE pending)
+//   • the pending queue is empty after a successful turn
+//
+// Drain ordering: FIFO by insertion order. Multiple entries are joined
+// with a blank line so the LLM sees them as a single composite turn
+// (each individually marked `[USER MID-TURN]`).
+async function runTurnLoop(
+  s: Session,
+  initialText: string,
+  initialRunId: string,
+  overrides: { model?: string; effort?: string } = {},
+): Promise<void> {
+  let text = initialText;
+  let runId = initialRunId;
+  while (true) {
+    await runTurn(s, text, runId, overrides);
+    // Drain ONLY at successful boundaries. `failed` / `cancelled` outcomes
+    // preserve the queue so the user can decide (manual retry, or DELETE
+    // pending entries before issuing a fresh `POST /messages`).
+    if (s.lastTurnOutcome !== 'success') break;
+    if (s.pendingMessages.length === 0) break;
+    const drained = s.pendingMessages.splice(0);
+    const drainedIds = drained.map((p) => p.id);
+    text = drained
+      .map(
+        (p) =>
+          `[USER MID-TURN] ${new Date(p.ts).toISOString()} ${p.text}`,
+      )
+      .join('\n\n');
+    runId = `turn-${randomUUID()}`;
+    // Emit MidTurnDelivered BEFORE flipping status to 'running'. The UI
+    // reducer interprets this as "drained — dismiss banner"; the following
+    // `RunStarted` then opens the new turn. Order on the wire is:
+    //   RunFinished{success} (prior turn) → MidTurnDelivered → RunStarted
+    // which matches the C3 §3 mermaid sequence (boundary first, new turn
+    // second).
+    await emitMidTurnEvent(s, {
+      type: 'MidTurnDelivered',
+      pendingIds: drainedIds,
+      text,
+      runId,
+    });
+    await s.log.append({
+      kind: 'mid_turn_drained',
+      runId,
+      drainedIds,
+    });
+    s.status = 'running';
+    s.currentRunId = runId;
+    // VIB-151 R1 — release the drain lock once status is back to
+    // 'running'; the next turn now owns the running state and POST
+    // /messages will be rejected on the `status !== 'ready'` branch
+    // (same as the original-turn case).
+    s.drainInProgress = false;
+    touch(s);
+    await s.log.append({
+      kind: 'turn_started',
+      runId,
+      text,
+      source: 'mid_turn_drain',
+      drainedPendingIds: drainedIds,
+    });
+  }
+}
+
+// VIB-151 — direct AG-UI emission outside of a per-turn `Emitter`. Used
+// for mid-turn lifecycle events that fire either while a turn is in
+// flight (Pending / Canceled) or between turns (Delivered, ahead of the
+// next RunStarted). Mirrors the per-turn sink's "write to log + channel"
+// shape; the log append is awaited (forensic ordering matters) while the
+// channel send is fire-and-forget (consistent with the per-turn sink).
+async function emitMidTurnEvent(
+  s: Session,
+  ev: AgUiEvent,
+): Promise<void> {
+  await s.log.append({ kind: 'agui_event', event: ev });
+  void s.channel?.send(ev);
 }
 
 async function runTurn(
@@ -680,11 +834,34 @@ async function runTurn(
       // emit.
       s.status = 'ready';
       s.cancelled = false;
+      // VIB-151 — outcome is `cancelled`; the loop wrapper preserves the
+      // pending queue (user-initiated abort, user decides what to do).
+      s.lastTurnOutcome = 'cancelled';
+    } else if (resultIsError) {
+      s.status = 'failed';
+      s.lastTurnOutcome = 'failed';
     } else {
-      s.status = resultIsError ? 'failed' : 'ready';
+      s.status = 'ready';
+      s.lastTurnOutcome = 'success';
     }
     s.currentRunId = undefined;
     s.emitter = undefined;
+    // VIB-151 R1 — synchronously claim the drain window so a concurrent
+    // `POST /messages` arriving during the finally's awaits below (or
+    // during the wrapper's `MidTurnDelivered` / `mid_turn_drained`
+    // awaits) sees `drainInProgress === true` and is rejected with a
+    // 409. Only set when a drain WILL happen (success outcome + non-
+    // empty queue); the wrapper clears it after its status flip, or
+    // we clear it here if the conditions aren't met so the flag never
+    // lingers true beyond the drain window itself.
+    if (
+      s.lastTurnOutcome === 'success' &&
+      s.pendingMessages.length > 0
+    ) {
+      s.drainInProgress = true;
+    } else {
+      s.drainInProgress = false;
+    }
     touch(s);
     await s.log.append({ kind: 'turn_ended', runId, status: s.status });
     // VIB-114: per-turn observation line — lets `grep had_thinking

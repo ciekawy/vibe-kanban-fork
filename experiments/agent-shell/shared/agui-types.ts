@@ -82,6 +82,59 @@ export interface CustomEvent {
   value: unknown;
 }
 
+// ─── VIB-151 — Soft mid-turn interrupt (turn-boundary buffering) ────────
+//
+// User types and submits while a turn is running. The server buffers the
+// text in a per-session FIFO queue (`pendingMessages`) and emits
+// `MidTurnPending`. The composer shows a "pending — will deliver at next
+// turn boundary" banner.
+//
+// At turn boundary (current turn ends in `ready` status — success), the
+// server drains the queue, emits `MidTurnDelivered { pendingIds, text,
+// runId }`, and opens a fresh turn whose prompt is the concatenated
+// drained text, each entry prefixed `[USER MID-TURN] <ISO8601> <text>`
+// per C3 §3 Model B.
+//
+// `MidTurnCanceled` fires when the user dismisses a pending entry before
+// delivery (DELETE /pending/:pendingId). Idempotent — removing an
+// already-absent id is a no-op.
+//
+// Out of scope for v0.1 (= this issue): tool-call-boundary draining
+// (= VIB-48 v0.2). Drain only at turn boundary; on `failed` / `cancelled`
+// the queue is preserved so the user can decide what to do.
+
+export interface MidTurnPending {
+  type: 'MidTurnPending';
+  pendingId: string;
+  text: string;
+  // Server-side enqueue timestamp (ms epoch). Used by the drain step to
+  // build the `[USER MID-TURN] <ISO8601>` prefix; the UI can also surface
+  // a relative-time hint ("2s ago") on the pending banner.
+  ts: number;
+}
+
+export interface MidTurnCanceled {
+  type: 'MidTurnCanceled';
+  pendingId: string;
+}
+
+export interface MidTurnDelivered {
+  type: 'MidTurnDelivered';
+  // The pending ids drained in this boundary, in FIFO order. The reducer
+  // removes any matching entries from its pending list (the wire is
+  // authoritative — the client doesn't drain locally).
+  pendingIds: string[];
+  // The concatenated prompt text that opens the next turn. Each entry is
+  // prefixed `[USER MID-TURN] <ISO8601 timestamp> <text>` and joined with
+  // a blank line. Surfaced for debugging / UX (toast preview); the actual
+  // next turn's user TextMessage triple carries the same text.
+  text: string;
+  // The new turn's runId — the immediately-following `RunStarted` event
+  // matches this id. Useful for clients that animate the banner-to-bubble
+  // transition.
+  runId: string;
+}
+
 export type AgUiEvent =
   | RunStarted
   | RunFinished
@@ -93,6 +146,9 @@ export type AgUiEvent =
   | ToolCallArgs
   | ToolCallEnd
   | ToolCallResult
-  | CustomEvent;
+  | CustomEvent
+  | MidTurnPending
+  | MidTurnCanceled
+  | MidTurnDelivered;
 
 export type AgUiEventType = AgUiEvent['type'];

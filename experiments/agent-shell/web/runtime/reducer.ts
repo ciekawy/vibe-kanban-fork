@@ -271,6 +271,43 @@ export function applyAgUiEvent(
     case 'Custom':
       return applyCustomEvent(state, event.name, event.value);
 
+    case 'MidTurnPending': {
+      // Idempotent upsert by `pendingId` so SSE replay doesn't duplicate.
+      // The wire is authoritative — we trust the server's FIFO order
+      // and only append when the id is genuinely new.
+      if (state.pendingMessages.some((p) => p.id === event.pendingId)) {
+        return state;
+      }
+      return {
+        ...state,
+        pendingMessages: [
+          ...state.pendingMessages,
+          { id: event.pendingId, text: event.text, ts: event.ts },
+        ],
+      };
+    }
+
+    case 'MidTurnCanceled': {
+      // Idempotent — removing an already-absent id is a no-op.
+      const next = state.pendingMessages.filter(
+        (p) => p.id !== event.pendingId,
+      );
+      if (next.length === state.pendingMessages.length) return state;
+      return { ...state, pendingMessages: next };
+    }
+
+    case 'MidTurnDelivered': {
+      // Remove all drained entries. The wire is authoritative — we
+      // don't second-guess which ids were drained; we trust the
+      // server's `pendingIds` list. Surviving entries (none in v0.1's
+      // single-boundary-drain model, but defensive for future
+      // tool-call-boundary draining) stay in the buffer.
+      const drained = new Set(event.pendingIds);
+      const next = state.pendingMessages.filter((p) => !drained.has(p.id));
+      if (next.length === state.pendingMessages.length) return state;
+      return { ...state, pendingMessages: next };
+    }
+
     default:
       return assertNever(event);
   }

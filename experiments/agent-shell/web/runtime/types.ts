@@ -115,12 +115,28 @@ export type RuntimeState = {
   // Last `RunError.message`. Cleared on next real `RunStarted` (so a
   // successful retry hides the banner) or after a 5s hook-owned timeout.
   lastError?: string;
+  // VIB-151 — buffered mid-turn messages awaiting the next turn boundary
+  // drain. Populated from `MidTurnPending` events (reducer rule:
+  // upsert-by-id for replay idempotency); entries are removed when
+  // `MidTurnCanceled` or `MidTurnDelivered` fires. FIFO; the composer's
+  // pending banner renders them in array order. Empty by default.
+  pendingMessages: PendingClientMessage[];
+};
+
+// VIB-151 — client-side projection of a single pending entry. Mirrors
+// the server's `PendingMessage` (id + text + ts) without coupling to
+// server types directly.
+export type PendingClientMessage = {
+  id: string;
+  text: string;
+  ts: number;
 };
 
 export const initialState: RuntimeState = {
   messages: [],
   isRunning: false,
   currentRunHasContent: false,
+  pendingMessages: [],
 };
 
 export type AgUiEventType = AgUiEvent['type'];

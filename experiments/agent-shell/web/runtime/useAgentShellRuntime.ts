@@ -119,6 +119,18 @@ export interface UseAgentShellRuntimeResult {
   // Persist + apply a cwd from the in-banner input. Trims whitespace;
   // ignores empty strings. Triggers session creation on the next render.
   setCwd: (cwd: string) => void;
+  // VIB-151 — submit a mid-turn message into the soft-interrupt buffer.
+  // Returns when the server has acknowledged the enqueue (202). The
+  // composer's Send button switches to this path automatically when
+  // `state.isRunning` is true. Throws / surfaces via sseError on failure;
+  // the buffered banner only appears once the `MidTurnPending` event
+  // arrives on the SSE channel (server is authoritative).
+  submitPending: (text: string) => Promise<void>;
+  // VIB-151 — cancel a still-buffered pending entry before the boundary
+  // drain. Idempotent — a 200 `{removed: false}` is treated as success.
+  // The banner row is removed when `MidTurnCanceled` lands on SSE (server
+  // is authoritative; no optimistic local removal in v0.1).
+  cancelPending: (pendingId: string) => Promise<void>;
 }
 
 const CWD_STORAGE_KEY = 'agent-shell.cwd';
@@ -631,6 +643,67 @@ export function useAgentShellRuntime(
     }
   }, [sessionId]);
 
+  // VIB-151 — POST to the soft-interrupt buffer. The server is the source
+  // of truth: the banner row only appears once the matching
+  // `MidTurnPending` SSE event lands. Non-2xx responses surface via
+  // sseError so the composer can render an error hint without changing
+  // its enabled-state contract.
+  const submitPending = useCallback(
+    async (text: string) => {
+      if (!sessionId) return;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      try {
+        const res = await fetch(`/api/sessions/${sessionId}/pending`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: trimmed }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => undefined)) as
+            | { error?: string }
+            | undefined;
+          setSseError(
+            `pending_post_failed: ${body?.error ?? `HTTP ${res.status}`}`,
+          );
+        }
+      } catch (err) {
+        setSseError(
+          `pending_post_failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [sessionId],
+  );
+
+  // VIB-151 — DELETE the pending entry from the server's queue.
+  // Idempotent on the server side; a `{removed: false}` response is
+  // treated as success (the entry was already drained or canceled).
+  const cancelPending = useCallback(
+    async (pendingId: string) => {
+      if (!sessionId) return;
+      try {
+        const res = await fetch(
+          `/api/sessions/${sessionId}/pending/${pendingId}`,
+          { method: 'DELETE' },
+        );
+        if (!res.ok && res.status !== 404) {
+          const body = (await res.json().catch(() => undefined)) as
+            | { error?: string }
+            | undefined;
+          setSseError(
+            `pending_delete_failed: ${body?.error ?? `HTTP ${res.status}`}`,
+          );
+        }
+      } catch (err) {
+        setSseError(
+          `pending_delete_failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [sessionId],
+  );
+
   // ─── Step 5: convert internal ThreadMessage → assistant-ui's
   //          ThreadMessageLike (TD §6.4). The internal `parts` array is
   //          already in source order; map each part 1:1 to its
@@ -716,6 +789,8 @@ export function useAgentShellRuntime(
     cwd,
     activeSessionCwd,
     setCwd,
+    submitPending,
+    cancelPending,
   };
 }
 
@@ -734,4 +809,12 @@ const EVENT_TYPES: readonly AgUiEventType[] = [
   'ToolCallEnd',
   'ToolCallResult',
   'Custom',
+  // VIB-151 — soft mid-turn interrupt lifecycle. Server emits via the same
+  // SSE channel; the reducer dispatches by `type` like every other event.
+  // Listed explicitly so a typed `addEventListener(<type>)` is registered
+  // for each (a bare `onmessage` would skip events that carry an `event:`
+  // line, which is every AG-UI event in this stream).
+  'MidTurnPending',
+  'MidTurnCanceled',
+  'MidTurnDelivered',
 ] as const;

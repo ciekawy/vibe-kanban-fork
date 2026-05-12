@@ -930,3 +930,85 @@ body {
     align-items: center;
   }
 }
+
+/* VIB-151 — soft mid-turn interrupt pending banner. Visually distinct
+ * from the cwd / runtime banners (amber tint) so the user reads it as
+ * "your message is queued, not lost". `pending-banner-empty` keeps a
+ * zero-height placeholder so the layout doesn't shift when the queue
+ * first fills. */
+.pending-banner {
+  margin: 0.5rem 0;
+  padding: 0.55rem 0.75rem;
+  background: rgba(255, 196, 87, 0.08);
+  border: 1px solid rgba(255, 196, 87, 0.35);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.pending-banner-empty {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+}
+.pending-banner-header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+.pending-banner-title {
+  font-weight: 500;
+  color: #f0c476;
+}
+.pending-banner-count {
+  color: #9aa0a6;
+  font-size: 0.78rem;
+}
+.pending-banner-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.pending-banner-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  background: #1c2030;
+  border-radius: 6px;
+  /* Allow the message text to truncate / wrap rather than push the Cancel
+   * button off the row. */
+  min-width: 0;
+}
+.pending-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #e6e7ea;
+  /* Tight UX: long pending messages collapse to one row with ellipsis so
+   * the queue stays compact. The full text remains in the underlying
+   * data and the eventual drained user-bubble shows it in full. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pending-banner-cancel {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.6rem;
+  background: transparent;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+}
+.pending-banner-cancel:hover {
+  background: #1f2a3d;
+}
+.pending-banner-cancel:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}

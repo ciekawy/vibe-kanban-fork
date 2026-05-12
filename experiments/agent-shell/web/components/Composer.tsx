@@ -21,6 +21,15 @@
 // existing e2e specs; the `data-testid="composer-send"` selector is also
 // preserved. Stop stays a sibling text button per the VIB-117 dual-
 // visibility design (Send visible-and-disabled, Stop alongside it).
+//
+// VIB-151: composer STAYS ENABLED during a turn (Send no longer disabled
+// when `isRunning`). Submitting while `isRunning` routes via
+// `onSendPending(text)` into the server-side soft-interrupt buffer; the
+// resulting `MidTurnPending` event lands a banner row above the composer
+// (rendered by App.tsx). At the next successful turn boundary the server
+// drains the buffer and opens a new turn whose prompt is prefixed
+// `[USER MID-TURN] <ISO8601> <text>` per C3 §3 Model B. Idle submits
+// remain routed through `runtime.thread.append` (= `POST /messages`).
 
 import { useCallback, useState, type KeyboardEvent } from 'react';
 import { useAssistantRuntime } from '@assistant-ui/react';
@@ -31,6 +40,11 @@ interface ComposerProps {
   cwdMissing: boolean;
   error: string | undefined;
   onNewSession: () => void;
+  // VIB-151 — invoked by Send (or ⌘/Ctrl+Enter) when `isRunning` is true.
+  // POSTs to `/api/sessions/:id/pending`; the banner appears once the
+  // matching `MidTurnPending` SSE event lands. The composer clears the
+  // textarea on dispatch (same as the idle Send path).
+  onSendPending: (text: string) => void | Promise<void>;
 }
 
 export function Composer({
@@ -39,19 +53,26 @@ export function Composer({
   cwdMissing,
   error,
   onNewSession,
+  onSendPending,
 }: ComposerProps) {
   const runtime = useAssistantRuntime();
   const [text, setText] = useState('');
 
   const send = useCallback(() => {
     const trimmed = text.trim();
-    if (!trimmed || !sessionReady || isRunning) return;
-    runtime.thread.append({
-      role: 'user',
-      content: [{ type: 'text', text: trimmed }],
-    });
+    if (!trimmed || !sessionReady) return;
+    if (isRunning) {
+      // VIB-151 — soft mid-turn interrupt. POST to the pending buffer;
+      // the banner appears via the server's MidTurnPending event.
+      void onSendPending(trimmed);
+    } else {
+      runtime.thread.append({
+        role: 'user',
+        content: [{ type: 'text', text: trimmed }],
+      });
+    }
     setText('');
-  }, [runtime, text, sessionReady, isRunning]);
+  }, [runtime, text, sessionReady, isRunning, onSendPending]);
 
   const stop = useCallback(() => {
     runtime.thread.cancelRun();
@@ -67,7 +88,7 @@ export function Composer({
   const status = error
     ? `Error: ${error}`
     : isRunning
-      ? 'Running…'
+      ? 'Running… (typing now queues for next boundary)'
       : sessionReady
         ? 'Ready'
         : cwdMissing
@@ -76,16 +97,17 @@ export function Composer({
 
   // VIB-111: when cwd is missing the disabled Send button gets a tooltip
   // pointing at the banner above it, so a hover reveals why nothing happens.
-  // VIB-117: while a run is in flight the tooltip explains that Send is
-  // gated until the agent finishes (or the user clicks Stop).
-  const sendTitle = isRunning
-    ? 'Agent is running — wait for it to finish or click Stop.'
-    : cwdMissing
-      ? 'Set a working directory in the banner above to enable sending.'
-      : !text.trim()
-        ? 'Type a message first.'
-        : !sessionReady
-          ? 'Waiting for a session to be created…'
+  // VIB-151: while a run is in flight, Send is *enabled* and submitting
+  // queues the message for the next turn boundary. The tooltip reflects
+  // that intent so the user knows the click won't be ignored.
+  const sendTitle = cwdMissing
+    ? 'Set a working directory in the banner above to enable sending.'
+    : !text.trim()
+      ? 'Type a message first.'
+      : !sessionReady
+        ? 'Waiting for a session to be created…'
+        : isRunning
+          ? 'Agent is running — your message will deliver at the next turn boundary.'
           : undefined;
 
   return (
@@ -110,27 +132,17 @@ export function Composer({
             type="button"
             className="composer-send-icon"
             onClick={send}
-            disabled={!sessionReady || !text.trim() || isRunning}
+            disabled={!sessionReady || !text.trim()}
             title={sendTitle}
-            aria-label={isRunning ? 'Sending message' : 'Send message'}
-            aria-busy={isRunning ? true : undefined}
+            aria-label={
+              isRunning ? 'Queue message for next boundary' : 'Send message'
+            }
             data-testid="composer-send"
+            data-mode={isRunning ? 'pending' : 'send'}
           >
-            {isRunning ? (
-              <span
-                className="composer-btn-spinner"
-                aria-hidden="true"
-                data-testid="composer-send-spinner"
-              >
-                <span />
-                <span />
-                <span />
-              </span>
-            ) : (
-              <span className="composer-send-arrow" aria-hidden="true">
-                ↑
-              </span>
-            )}
+            <span className="composer-send-arrow" aria-hidden="true">
+              ↑
+            </span>
           </button>
         </div>
         {isRunning && (

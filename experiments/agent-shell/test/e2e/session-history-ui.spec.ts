@@ -60,7 +60,10 @@ test('toggle opens the picker; clicking a session navigates to /sessions/:id', a
     `[data-testid="session-picker-item"][data-session-id="${boundId}"]`,
   );
   await expect(target).toBeVisible();
-  await target.locator('button').click();
+  // VIB-149 added a sibling rename pencil button to each row, so
+  // `locator('button')` is no longer unique — pin to the navigation
+  // button by class.
+  await target.locator('.session-picker-item-btn').click();
 
   // Click triggers `window.location.assign('/sessions/<id>')` — the URL
   // updates after the navigation lands. We tolerate either the bound id

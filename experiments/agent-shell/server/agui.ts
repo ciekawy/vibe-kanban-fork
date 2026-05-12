@@ -32,6 +32,7 @@
 
 import type { ParsedLine } from './parser.ts';
 import type { AgUiEvent } from '../shared/agui-types.ts';
+import { deriveContextUsage } from './context-usage.ts';
 
 export type EmitSink = (ev: AgUiEvent) => void;
 
@@ -66,11 +67,17 @@ export interface EmitterOptions {
   threadId: string;
   runId: string;
   sink: EmitSink;
+  // VIB-149 — context window for the model this turn is running against.
+  // The emitter uses this as the gauge denominator when forwarding usage
+  // blobs from claude `message_start` / `result` lines. Routes layer
+  // resolves the model→window mapping (see `context-usage.ts`).
+  modelContextWindow: number;
 }
 
 export class Emitter {
   private runId: string;
   private sink: EmitSink;
+  private modelContextWindow: number;
   private current: OpenAssistantMessage | undefined;
   // True once `RunFinished` or `RunError` has been emitted; further
   // emissions are ignored to avoid double-finalisation when both a `result`
@@ -83,6 +90,7 @@ export class Emitter {
     void opts.threadId;
     this.runId = opts.runId;
     this.sink = opts.sink;
+    this.modelContextWindow = opts.modelContextWindow;
   }
 
   emit(line: ParsedLine): void {
@@ -151,7 +159,9 @@ export class Emitter {
     if (!ev || typeof ev.type !== 'string') return;
     switch (ev.type) {
       case 'message_start': {
-        const msg = ev.message as { id?: unknown } | undefined;
+        const msg = ev.message as
+          | { id?: unknown; usage?: unknown }
+          | undefined;
         const id = msg && typeof msg.id === 'string' ? msg.id : undefined;
         if (!id) return;
         // If we're tracking a different message (the previous one never got
@@ -165,6 +175,11 @@ export class Emitter {
           openTextIndexes: new Set(),
           openToolBlocks: new Map(),
         };
+        // VIB-149 — Claude emits a partial `usage` blob on `message_start`
+        // (input + cache_read tokens are known up-front; output_tokens=0
+        // and gets a final value on `result`). Forward early so the gauge
+        // can show "input budget burned" before the response streams.
+        this.emitContextUsage(msg?.usage);
         return;
       }
       case 'content_block_start': {
@@ -406,6 +421,11 @@ export class Emitter {
 
   private handleResult(line: Record<string, unknown>): void {
     this.closeAllOpenBlocks();
+    // VIB-149 — `result` line carries final per-turn usage (output_tokens
+    // settled, cache_creation_input_tokens populated). Forward BEFORE the
+    // terminal event so the gauge updates while the bubble is still
+    // running, not after the run finalises.
+    this.emitContextUsage(line.usage);
     const subtype = typeof line.subtype === 'string' ? line.subtype : '';
     const isErrorFlag = line.is_error === true;
     const isError = isErrorFlag || (subtype !== '' && subtype !== 'success');
@@ -422,6 +442,20 @@ export class Emitter {
       });
     }
     this.finalised = true;
+  }
+
+  // VIB-149 — Best-effort: derive a ContextUsageInfo from a raw Claude
+  // `usage` blob and emit a `Custom { name: 'context_usage' }` event.
+  // Silently no-ops when the blob is missing every recognised field
+  // (handles fixtures and CLI versions that don't surface usage yet).
+  private emitContextUsage(rawUsage: unknown): void {
+    const info = deriveContextUsage(rawUsage, this.modelContextWindow);
+    if (!info) return;
+    this.send({
+      type: 'Custom',
+      name: 'context_usage',
+      value: info,
+    });
   }
 
   // ────────────────────────────────────────────────────────────────────

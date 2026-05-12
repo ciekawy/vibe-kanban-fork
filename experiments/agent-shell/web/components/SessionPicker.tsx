@@ -48,6 +48,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatRelativeTime } from './relativeTime';
+import { RenameDialog } from './RenameDialog';
 
 interface SessionSummary {
   id: string;
@@ -56,6 +57,8 @@ interface SessionSummary {
   last_active_at: number;
   turn_count: number;
   status: 'ready' | 'running' | 'failed' | 'released';
+  // VIB-149 — optional user-set thread name.
+  name?: string;
 }
 
 interface SessionPickerProps {
@@ -73,6 +76,11 @@ export function SessionPicker({ currentSessionId }: SessionPickerProps) {
   // effect (which would trip `react-hooks/set-state-in-effect`).
   const [sessions, setSessions] = useState<SessionSummary[] | undefined>();
   const [error, setError] = useState<string | undefined>();
+  // VIB-149 — rename dialog state. `renameTarget` carries the session
+  // being renamed (we render exactly one dialog instance; this picks
+  // the row to edit). Nullable string sentinel avoids modelling open/
+  // closed as a separate flag.
+  const [renameTarget, setRenameTarget] = useState<SessionSummary | undefined>();
   // Refs for focus management on open/close — review round 1 (a11y).
   const toggleRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -153,6 +161,12 @@ export function SessionPicker({ currentSessionId }: SessionPickerProps) {
     window.location.assign(`/sessions/${id}`);
   }, []);
 
+  const handleRenamed = useCallback((id: string, name: string) => {
+    setSessions((prev) =>
+      prev?.map((s) => (s.id === id ? { ...s, name } : s)) ?? prev,
+    );
+  }, []);
+
   const isLoading = sessions === undefined;
 
   return (
@@ -225,6 +239,7 @@ export function SessionPicker({ currentSessionId }: SessionPickerProps) {
                       session={s}
                       isCurrent={s.id === currentSessionId}
                       onSelect={handleSelect}
+                      onRenameRequest={() => setRenameTarget(s)}
                     />
                   ))}
                 </ul>
@@ -232,6 +247,20 @@ export function SessionPicker({ currentSessionId }: SessionPickerProps) {
             </div>
           </aside>
         </div>
+      )}
+      {/* Rename dialog renders OUTSIDE the picker drawer so closing the
+          drawer mid-rename doesn't unmount the dialog. Keyed by id so a
+          new target replaces the prior dialog instance cleanly. */}
+      {renameTarget && (
+        <RenameDialog
+          key={renameTarget.id}
+          sessionId={renameTarget.id}
+          initialName={renameTarget.name}
+          suggested={renameTarget.cwd}
+          open
+          onClose={() => setRenameTarget(undefined)}
+          onRenamed={(name) => handleRenamed(renameTarget.id, name)}
+        />
       )}
     </>
   );
@@ -241,10 +270,12 @@ function SessionPickerRow({
   session,
   isCurrent,
   onSelect,
+  onRenameRequest,
 }: {
   session: SessionSummary;
   isCurrent: boolean;
   onSelect: (id: string) => void;
+  onRenameRequest: () => void;
 }) {
   // VIB-135 round 1 review: released sessions are non-restorable. The
   // GET /api/sessions/:id route only resolves the in-memory active
@@ -290,9 +321,34 @@ function SessionPickerRow({
             : undefined
         }
       >
-        <span className="session-picker-item-cwd" title={session.cwd}>
-          {session.cwd}
-        </span>
+        {/* VIB-149 — if the session has been renamed, show the name as
+            the primary label and the cwd as a secondary line; otherwise
+            the cwd takes the primary slot to preserve the pre-VIB-149
+            layout for unrenamed sessions. */}
+        {session.name ? (
+          <span className="session-picker-item-primary">
+            <span
+              className="session-picker-item-name"
+              data-testid="session-picker-item-name"
+            >
+              {session.name}
+            </span>
+            <span
+              className="session-picker-item-cwd-secondary"
+              title={session.cwd}
+            >
+              {session.cwd}
+            </span>
+          </span>
+        ) : (
+          <span
+            className="session-picker-item-cwd"
+            data-testid="session-picker-item-cwd"
+            title={session.cwd}
+          >
+            {session.cwd}
+          </span>
+        )}
         <span className="session-picker-item-meta">
           <span
             className={`session-picker-item-status status-${session.status}`}
@@ -304,6 +360,26 @@ function SessionPickerRow({
             {formatRelativeTime(session.last_active_at)}
           </span>
         </span>
+      </button>
+      {/* Rename pencil — sibling to the navigation button so a click on
+          it doesn't trip the row's selection handler. Disabled on
+          released sessions: the PATCH endpoint accepts those, but the
+          UX preference is to not invite renames on read-only history
+          rows until a follow-up lands a richer history view. */}
+      <button
+        type="button"
+        className="session-picker-item-rename"
+        onClick={onRenameRequest}
+        aria-label={`Rename ${session.name ?? session.cwd}`}
+        data-testid="session-picker-item-rename"
+        disabled={isReleased}
+        title={
+          isReleased
+            ? 'Cannot rename a released session yet.'
+            : 'Rename session'
+        }
+      >
+        ✎
       </button>
     </li>
   );

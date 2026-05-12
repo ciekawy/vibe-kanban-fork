@@ -383,3 +383,136 @@ describe('parseTurnOverrides (VIB-136)', () => {
     ).toEqual({ model: undefined, effort: 'high' });
   });
 });
+
+// VIB-149 — PATCH /api/sessions/:id rename endpoint.
+describe('PATCH /api/sessions/:id (VIB-149 rename)', () => {
+  async function patchJson(
+    app: ReturnType<typeof buildRoutes>,
+    path: string,
+    body: unknown,
+  ) {
+    return app.fetch(
+      new Request(`http://t${path}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+    );
+  }
+
+  it('renames a live session and surfaces the name on GET', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const res = await patchJson(app, `/api/sessions/${create.session_id}`, {
+      name: 'my-thread',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { name?: string };
+    expect(body.name).toBe('my-thread');
+    // GET should now surface the name.
+    const getRes = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}`),
+    );
+    const getBody = (await getRes.json()) as { name?: string };
+    expect(getBody.name).toBe('my-thread');
+  });
+
+  it('trims whitespace before storing', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const res = await patchJson(app, `/api/sessions/${create.session_id}`, {
+      name: '  spaced-name  ',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { name?: string };
+    expect(body.name).toBe('spaced-name');
+  });
+
+  it('returns 400 for missing/empty/over-long/control-char names', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const id = create.session_id;
+    expect(
+      (await patchJson(app, `/api/sessions/${id}`, {})).status,
+    ).toBe(400);
+    expect(
+      (await patchJson(app, `/api/sessions/${id}`, { name: '   ' })).status,
+    ).toBe(400);
+    expect(
+      (await patchJson(app, `/api/sessions/${id}`, { name: 'a'.repeat(101) })).status,
+    ).toBe(400);
+    expect(
+      (await patchJson(app, `/api/sessions/${id}`, { name: 'has\nnewline' })).status,
+    ).toBe(400);
+  });
+
+  it('returns 404 for an unknown session id', async () => {
+    const app = buildRoutes();
+    const res = await patchJson(
+      app,
+      '/api/sessions/00000000-0000-4000-8000-aaaaaaaaaaaa',
+      { name: 'nope' },
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it('latest rename wins (last-write semantics)', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    await patchJson(app, `/api/sessions/${create.session_id}`, { name: 'one' });
+    await patchJson(app, `/api/sessions/${create.session_id}`, { name: 'two' });
+    const getRes = await app.fetch(
+      new Request(`http://t/api/sessions/${create.session_id}`),
+    );
+    const getBody = (await getRes.json()) as { name?: string };
+    expect(getBody.name).toBe('two');
+  });
+
+  // Regression: VIB-149 round-1 OpenCode review caught `Bun.file().writer()`
+  // opening at position 0 (not append). For a released session whose JSONL
+  // already has `session_started` on line 1, that overwrote the file head
+  // and silently corrupted the session. This test creates a session,
+  // releases it (DELETE), then PATCHes — and asserts the JSONL still has
+  // its `session_started` line intact.
+  it('disk-only rename appends (does not overwrite session_started)', async () => {
+    const app = buildRoutes();
+    const r1 = await postJson(app, '/api/sessions', { cwd: tmpDir });
+    const create = (await r1.json()) as { session_id: string };
+    const id = create.session_id;
+    // Release the in-memory slot so the next PATCH takes the disk-only path.
+    const del = await app.fetch(
+      new Request(`http://t/api/sessions/${id}`, { method: 'DELETE' }),
+    );
+    expect(del.status).toBe(200);
+    // PATCH on the disk-only path.
+    const res = await patchJson(app, `/api/sessions/${id}`, {
+      name: 'disk-rename',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { name?: string };
+    expect(body.name).toBe('disk-rename');
+    // Read the JSONL back: `session_started` must still be the first line,
+    // and `session_renamed` must be tacked on at the end.
+    const text = await Bun.file(
+      join(process.env.AGENT_SHELL_SESSION_DIR!, `${id}.jsonl`),
+    ).text();
+    const lines = text.split('\n').filter((l) => l.length > 0);
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    const first = JSON.parse(lines[0]!) as { kind: string };
+    const last = JSON.parse(lines[lines.length - 1]!) as {
+      kind: string;
+      name?: string;
+    };
+    expect(first.kind).toBe('session_started');
+    expect(last.kind).toBe('session_renamed');
+    expect(last.name).toBe('disk-rename');
+    // GET must surface the new name from the disk-only path.
+    const getRes = await app.fetch(new Request(`http://t/api/sessions/${id}`));
+    const getBody = (await getRes.json()) as { name?: string };
+    expect(getBody.name).toBe('disk-rename');
+  });
+});

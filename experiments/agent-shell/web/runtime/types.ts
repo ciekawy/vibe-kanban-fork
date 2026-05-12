@@ -22,9 +22,13 @@
 //     render streaming thinking expanded; once the run terminates the
 //     bubble settles.
 
-import type { AgUiEvent } from '../../shared/agui-types.ts';
+import type {
+  AgUiEvent,
+  ContextUsageInfo,
+} from '../../shared/agui-types.ts';
 
 export type { AgUiEvent } from '../../shared/agui-types.ts';
+export type { ContextUsageInfo, ContextUsageBreakdown } from '../../shared/agui-types.ts';
 
 // ─── Per-message terminal status ────────────────────────────────────────
 //
@@ -121,6 +125,11 @@ export type RuntimeState = {
   // `MidTurnCanceled` or `MidTurnDelivered` fires. FIFO; the composer's
   // pending banner renders them in array order. Empty by default.
   pendingMessages: PendingClientMessage[];
+  // VIB-149 — last `ContextUsageInfo` from a `Custom { name: 'context_usage' }`
+  // event. Authoritative `total_tokens` matches VK executor semantics; the
+  // optional `breakdown` is informational only. Undefined until the first
+  // emission of the session.
+  contextUsage?: ContextUsageInfo;
 };
 
 // VIB-151 — client-side projection of a single pending entry. Mirrors
@@ -131,6 +140,7 @@ export type PendingClientMessage = {
   text: string;
   ts: number;
 };
+
 
 export const initialState: RuntimeState = {
   messages: [],

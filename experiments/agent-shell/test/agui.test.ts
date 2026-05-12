@@ -3,12 +3,13 @@ import { Emitter } from '../server/agui.ts';
 import type { ParsedLine } from '../server/parser.ts';
 import type { AgUiEvent } from '../shared/agui-types.ts';
 
-function makeEmitter() {
+function makeEmitter(modelContextWindow = 200_000) {
   const events: AgUiEvent[] = [];
   const emitter = new Emitter({
     threadId: 'thread-1',
     runId: 'run-1',
     sink: (ev) => events.push(ev),
+    modelContextWindow,
   });
   return { emitter, events };
 }
@@ -703,5 +704,76 @@ describe('Emitter — terminal lines and out-of-band signals', () => {
     emitter.emit({ type: 'system', subtype: 'status' });
     emitter.emit({ type: 'rate_limit_event' });
     expect(events).toEqual([]);
+  });
+});
+
+// VIB-149 — Context-usage emission on message_start + result.
+describe('Emitter — context_usage Custom event (VIB-149)', () => {
+  it('emits context_usage on message_start when the usage blob is present', () => {
+    const { emitter, events } = makeEmitter(200_000);
+    emitter.emit({
+      type: 'stream_event',
+      event: {
+        type: 'message_start',
+        message: {
+          id: 'msg-1',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 0,
+            cache_read_input_tokens: 50,
+          },
+        },
+      },
+    });
+    const usage = events.find(
+      (e): e is Extract<AgUiEvent, { type: 'Custom' }> =>
+        e.type === 'Custom' && e.name === 'context_usage',
+    );
+    expect(usage).toBeDefined();
+    expect(usage?.value).toMatchObject({
+      total_tokens: 150,
+      model_context_window: 200_000,
+    });
+  });
+
+  it('emits context_usage on result line before terminal RunFinished', () => {
+    const { emitter, events } = makeEmitter(200_000);
+    emitter.emit({
+      type: 'result',
+      subtype: 'success',
+      result: 'done',
+      usage: {
+        input_tokens: 100,
+        output_tokens: 50,
+        cache_creation_input_tokens: 25,
+        cache_read_input_tokens: 10,
+      },
+    } as ParsedLine);
+    const idxUsage = events.findIndex(
+      (e) => e.type === 'Custom' && e.name === 'context_usage',
+    );
+    const idxRunFinished = events.findIndex((e) => e.type === 'RunFinished');
+    expect(idxUsage).toBeGreaterThanOrEqual(0);
+    expect(idxRunFinished).toBeGreaterThan(idxUsage);
+    expect(
+      (events[idxUsage] as Extract<AgUiEvent, { type: 'Custom' }>).value,
+    ).toMatchObject({
+      total_tokens: 185,
+    });
+  });
+
+  it('does NOT emit context_usage when the usage blob is missing', () => {
+    const { emitter, events } = makeEmitter(200_000);
+    emitter.emit({
+      type: 'stream_event',
+      event: {
+        type: 'message_start',
+        message: { id: 'msg-1' /* no usage */ },
+      },
+    });
+    const usage = events.find(
+      (e) => e.type === 'Custom' && e.name === 'context_usage',
+    );
+    expect(usage).toBeUndefined();
   });
 });

@@ -75,7 +75,9 @@ export interface ToolCallResult {
 }
 
 // `Custom` is the v0.1 routing for thinking blocks (TD §3.2 rationale) plus
-// out-of-band notifications: `run_cancelled`, `backend_reloaded`.
+// out-of-band notifications: `run_cancelled`, `backend_reloaded`, and the
+// `context_usage` payload from VIB-149 (carries the `ContextUsageInfo` shape
+// emitted at message_start / result boundaries).
 export interface CustomEvent {
   type: 'Custom';
   name: string;
@@ -133,6 +135,29 @@ export interface MidTurnDelivered {
   // matches this id. Useful for clients that animate the banner-to-bubble
   // transition.
   runId: string;
+}
+
+// VIB-149 — informational token breakdown. `null` means "not measured in
+// this build"; the UI renders `—`. Optional fields (`?`) are reserved for
+// future SDK additions and may be entirely absent. Per A3 §4: this shape
+// is overlay only — it does NOT redefine `total_tokens`. The denominator
+// stays the authoritative value computed by the backend executor (matches
+// VK's `claude.rs:1853-1858` derivation, where `cache_read_input_tokens`
+// IS counted toward total_tokens).
+export interface ContextUsageBreakdown {
+  system: number | null;
+  messages: number | null;
+  tools: number | null;
+  files: number | null;
+  cache_read: number | null;
+  cache_creation: number | null;
+  reasoning?: number | null;
+}
+
+export interface ContextUsageInfo {
+  total_tokens: number;
+  model_context_window: number;
+  breakdown?: ContextUsageBreakdown;
 }
 
 export type AgUiEvent =

@@ -63,6 +63,7 @@ import type {
   AgUiEvent,
   AssistantMessage,
   AssistantPart,
+  ContextUsageInfo,
   RuntimeState,
   TextPart,
   ThinkingPart,
@@ -342,9 +343,65 @@ function applyCustomEvent(
       currentRunHasContent: true,
     };
   }
+  if (name === 'context_usage') {
+    // VIB-149 — informational gauge update. Shape-check defensively;
+    // bad payloads no-op rather than corrupt state.
+    const info = parseContextUsage(value);
+    if (!info) return state;
+    return { ...state, contextUsage: info };
+  }
   // 'run_cancelled' — RunFinished{cancelled} follows and does the work.
   // 'backend_reloaded' — display banner is T5/T6's job; reducer ignores.
   return state;
+}
+
+function parseContextUsage(value: unknown): ContextUsageInfo | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const v = value as {
+    total_tokens?: unknown;
+    model_context_window?: unknown;
+    breakdown?: unknown;
+  };
+  const total = typeof v.total_tokens === 'number' ? v.total_tokens : undefined;
+  const window =
+    typeof v.model_context_window === 'number'
+      ? v.model_context_window
+      : undefined;
+  if (total === undefined || window === undefined || window <= 0) return undefined;
+  const info: ContextUsageInfo = {
+    total_tokens: total,
+    model_context_window: window,
+  };
+  if (v.breakdown && typeof v.breakdown === 'object') {
+    info.breakdown = sanitizeBreakdown(v.breakdown);
+  }
+  return info;
+}
+
+// VIB-149 round-1 review (OpenCode) — defensively validate each breakdown
+// field instead of `as` casting the whole object. A malformed payload
+// (e.g. `messages: "1234"` from a future / misbehaving sender) would
+// otherwise reach `BreakdownRow` and `formatTokens(value)` would receive
+// a non-number. `numberOrNull` enforces `number | null` per the
+// `ContextUsageBreakdown` contract; unknown extra fields are dropped.
+function sanitizeBreakdown(
+  raw: object,
+): ContextUsageInfo['breakdown'] {
+  const r = raw as Record<string, unknown>;
+  const numberOrNull = (x: unknown): number | null =>
+    typeof x === 'number' && Number.isFinite(x) ? x : null;
+  const out: NonNullable<ContextUsageInfo['breakdown']> = {
+    system: numberOrNull(r.system),
+    messages: numberOrNull(r.messages),
+    tools: numberOrNull(r.tools),
+    files: numberOrNull(r.files),
+    cache_read: numberOrNull(r.cache_read),
+    cache_creation: numberOrNull(r.cache_creation),
+  };
+  if ('reasoning' in r) {
+    out.reasoning = numberOrNull(r.reasoning);
+  }
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────

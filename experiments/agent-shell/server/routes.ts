@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { readdir, stat, unlink } from 'node:fs/promises';
+import { appendFile, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { env } from './env.ts';
@@ -16,6 +16,7 @@ import {
   type Session,
 } from './sessions.ts';
 import { Emitter } from './agui.ts';
+import { contextWindowFor } from './context-usage.ts';
 import { openSseChannel, type SseChannel } from './sse.ts';
 import { isVkSessionId, listVkSessions } from './vk-sessions.ts';
 import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
@@ -172,6 +173,11 @@ export function buildRoutes(): Hono {
     const id = c.req.param('id');
     const s = get(id);
     if (s) {
+      // VIB-149 — surface the most-recent rename for live sessions by
+      // tail-reading the on-disk JSONL (cheap; the log is small for a
+      // single session). Falls back to undefined when the session has
+      // not been renamed.
+      const liveName = await readLatestSessionName(s.log.path);
       return c.json({
         session_id: s.id,
         cwd: s.cwd,
@@ -179,6 +185,7 @@ export function buildRoutes(): Hono {
         currentRunId: s.currentRunId,
         lastActivityAt: s.lastActivityAt,
         logPath: s.log.path,
+        ...(liveName ? { name: liveName } : {}),
       });
     }
     // Not in memory — try disk. Released sessions are valid restore targets
@@ -194,6 +201,7 @@ export function buildRoutes(): Hono {
       currentRunId: null,
       lastActivityAt: summary.last_active_at,
       logPath: diskPath,
+      ...(summary.name ? { name: summary.name } : {}),
     });
   });
 
@@ -528,8 +536,72 @@ export function buildRoutes(): Hono {
     return c.json({ ok: true });
   });
 
+  // VIB-149 — Rename a session. Validation: trimmed name, 1..MAX_NAME_LEN
+  // chars (printable). The rename is append-only — we write a
+  // `session_renamed` line to the JSONL log so the summarizer picks up
+  // the latest name on next list. Works for both live sessions (open
+  // log writer) and released sessions (we open a transient writer).
+  app.patch('/api/sessions/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = await safeJson(c);
+    const rawName = body?.name;
+    if (typeof rawName !== 'string') {
+      return c.json({ error: 'name_required' }, 400);
+    }
+    const name = rawName.trim();
+    if (!name) {
+      return c.json({ error: 'name_required' }, 400);
+    }
+    if (name.length > MAX_SESSION_NAME_LEN) {
+      return c.json(
+        { error: 'name_too_long', max: MAX_SESSION_NAME_LEN },
+        400,
+      );
+    }
+    // Reject control characters (newlines etc.) to keep summaries clean.
+    // (`no-control-regex` is silenced because the explicit purpose IS to
+    // reject low-ascii control bytes.)
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001F\u007F]/.test(name)) {
+      return c.json({ error: 'name_invalid_chars' }, 400);
+    }
+    const live = get(id);
+    if (live) {
+      await live.log.append({ kind: 'session_renamed', name });
+      return c.json({ session_id: id, name });
+    }
+    // Released / disk-only path — append to the JSONL file. We must NOT
+    // use `Bun.file(path).writer()` here: that opens with `O_WRONLY |
+    // O_CREAT` at position 0, which overwrites the existing
+    // `session_started` line and corrupts the file. `appendFile` opens
+    // with `O_APPEND` and is the safe primitive for "tack a line on the
+    // end of an existing JSONL". (See `openLog` in `server/log.ts` — it
+    // uses `writer()` legitimately because the path is always a fresh
+    // UUID with no pre-existing bytes; position-0 IS the start.)
+    const diskPath = join(env.sessionDir, `${id}.jsonl`);
+    try {
+      await stat(diskPath);
+    } catch {
+      return c.json({ error: 'session_not_found' }, 404);
+    }
+    try {
+      await appendFile(
+        diskPath,
+        `${JSON.stringify({ t: Date.now(), kind: 'session_renamed', name })}\n`,
+      );
+    } catch (err) {
+      return c.json(
+        { error: `rename_failed: ${err instanceof Error ? err.message : String(err)}` },
+        500,
+      );
+    }
+    return c.json({ session_id: id, name });
+  });
+
   return app;
 }
+
+export const MAX_SESSION_NAME_LEN = 100;
 
 // VIB-136 — allow-lists shared with the UI selectors. Keeping these
 // tracker-side (not env-side) makes the route the single point of
@@ -702,7 +774,17 @@ async function runTurn(
       s.lastTurn = { runId, terminalEvent: ev };
     }
   };
-  const emitter = new Emitter({ threadId: s.id, runId, sink });
+  // VIB-149 — resolve the gauge denominator from the model the turn
+  // will spawn against. Falls back to the env default and finally the
+  // table default in `context-usage.ts`.
+  const modelForTurn = overrides.model ?? env.claudeModel ?? undefined;
+  const modelContextWindow = contextWindowFor(modelForTurn);
+  const emitter = new Emitter({
+    threadId: s.id,
+    runId,
+    sink,
+    modelContextWindow,
+  });
   s.emitter = emitter;
 
   const runStarted: RunStarted = {
@@ -981,6 +1063,10 @@ interface SessionSummary {
   // `env.sessionDir` and are full read/write sessions; `vk` rows come from
   // `env.vkSessionDir` (a Vibe Kanban install) and are read-only.
   source: 'native' | 'vk';
+  // VIB-149 — user-assigned thread name. `undefined` when never renamed;
+  // the picker UI falls back to the cwd. Append-only — the latest
+  // `session_renamed` entry in the JSONL log wins.
+  name?: string;
 }
 
 const DEFAULT_LIST_LIMIT = 50;
@@ -998,6 +1084,34 @@ function clampOffset(raw: string | undefined): number {
   const n = Number.parseInt(raw, 10);
   if (!Number.isFinite(n) || n < 0) return 0;
   return n;
+}
+
+// VIB-149 — Lightweight tail-scan for the latest `session_renamed.name`.
+// Used by GET /api/sessions/:id to surface the current name for a live
+// session without triggering the full `summarizeSessionFile` pass. Returns
+// `undefined` when no rename entry exists.
+async function readLatestSessionName(
+  path: string,
+): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await Bun.file(path).text();
+  } catch {
+    return undefined;
+  }
+  let latest: string | undefined;
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try {
+      const parsed = JSON.parse(line) as { kind?: string; name?: unknown };
+      if (parsed.kind === 'session_renamed' && typeof parsed.name === 'string') {
+        latest = parsed.name;
+      }
+    } catch {
+      /* tolerate partial trailing line */
+    }
+  }
+  return latest;
 }
 
 // Single-pass JSONL scan. Returns `undefined` for files that don't look
@@ -1019,6 +1133,7 @@ async function summarizeSessionFile(
   let last_active_at = 0;
   let turn_count = 0;
   let released = false;
+  let name: string | undefined;
   // `lastTurnStatus` reflects the most recent `turn_ended.status` so a
   // session that ran a successful turn after a failed one shows `ready`,
   // not `failed`. Same for the reverse — a later failed turn supersedes
@@ -1047,6 +1162,10 @@ async function summarizeSessionFile(
       if (st === 'ready' || st === 'failed') lastTurnStatus = st;
     } else if (parsed.kind === 'session_released') {
       released = true;
+    } else if (parsed.kind === 'session_renamed') {
+      // VIB-149 — latest rename wins. Last-write-wins is the natural
+      // semantic for append-only naming.
+      if (typeof parsed.name === 'string') name = parsed.name;
     }
   }
   if (cwd === undefined) return undefined;
@@ -1062,5 +1181,6 @@ async function summarizeSessionFile(
     turn_count,
     status,
     source: 'native',
+    ...(name ? { name } : {}),
   };
 }

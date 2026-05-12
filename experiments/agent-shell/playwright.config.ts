@@ -16,13 +16,14 @@ import { defineConfig } from '@playwright/test';
 // backend on every CI run. Splitting via env keeps the default offline
 // path deterministic and the smoke path opt-in.
 
-// Defaults are 5180/5181 (success), 5280/5281 (error), 5380/5381 (real).
+// Defaults are 5180/5181 (success), 5280/5281 (error), 5380/5381 (real),
+// 5480/5481 (mermaid — VIB-149).
 // `AGENT_SHELL_E2E_PORT_OFFSET` shifts every port by the same value so a
 // second worktree on the same host (a routine setup in this fork's
 // agent-orchestrator workflow — multiple Coder/Vibe Kanban worktrees can
 // run dev servers concurrently) can run e2e without colliding on the
 // fixed defaults. Example: `AGENT_SHELL_E2E_PORT_OFFSET=500` → 5680/5681,
-// 5780/5781, 5880/5881.
+// 5780/5781, 5880/5881, 5980/5981.
 const PORT_OFFSET = Number.parseInt(
   process.env.AGENT_SHELL_E2E_PORT_OFFSET ?? '0',
   10,
@@ -33,6 +34,8 @@ const ERROR_FRONTEND_PORT = 5280 + PORT_OFFSET;
 const ERROR_BACKEND_PORT = 5281 + PORT_OFFSET;
 const REAL_FRONTEND_PORT = 5380 + PORT_OFFSET;
 const REAL_BACKEND_PORT = 5381 + PORT_OFFSET;
+const MERMAID_FRONTEND_PORT = 5480 + PORT_OFFSET;
+const MERMAID_BACKEND_PORT = 5481 + PORT_OFFSET;
 
 // VIB-120: mock-fixture webServers ALWAYS spawn fresh — never reuse an
 // existing server, even outside CI. Reuse was unsafe because a stale
@@ -145,6 +148,26 @@ const realServer = {
   },
 };
 
+// VIB-149: dedicated webServer for the mermaid e2e spec. Same mock-
+// fixture machinery as successServer but the fixture's assistant text
+// embeds a ```mermaid graph TD …``` fence so the renderer can be
+// exercised against a real React mount. Kept separate from the success
+// fixture so the existing specs that assert on "list the files" /
+// tool-card content don't have to be rewritten.
+const mermaidServer = {
+  command: 'bun run dev',
+  url: `http://localhost:${MERMAID_FRONTEND_PORT}`,
+  reuseExistingServer: false,
+  timeout: 60_000,
+  env: {
+    AGENT_SHELL_FRONTEND_PORT: String(MERMAID_FRONTEND_PORT),
+    AGENT_SHELL_BACKEND_PORT: String(MERMAID_BACKEND_PORT),
+    AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-with-mermaid.jsonl',
+    AGENT_SHELL_MOCK_DELAY_MS: '50',
+    VITE_AGENT_SHELL_CWD: '/tmp',
+  },
+};
+
 export default defineConfig({
   testDir: './test/e2e',
   timeout: 30_000,
@@ -165,7 +188,7 @@ export default defineConfig({
     ? REAL_HAS_CLI
       ? [realServer]
       : []
-    : [successServer, errorServer],
+    : [successServer, errorServer, mermaidServer],
 
   projects: RUN_REAL
     ? [
@@ -196,7 +219,7 @@ export default defineConfig({
         {
           name: 'mock-success',
           testMatch:
-            /(basic-turn|cancel|cwd-resolution|cwd-banner|activity-indicator|session-restore|session-history-restore|session-history-ui|mobile-responsive|mid-turn-pending-deliver|mid-turn-pending-cancel|mid-turn-pending-multiple)\.spec\.ts/,
+            /(basic-turn|cancel|cwd-resolution|cwd-banner|activity-indicator|session-restore|session-history-restore|session-history-ui|mobile-responsive|mid-turn-pending-deliver|mid-turn-pending-cancel|mid-turn-pending-multiple|exec-status-badge|context-usage-gauge|slash-commands|rename-dialog)\.spec\.ts/,
           use: {
             baseURL: `http://localhost:${SUCCESS_FRONTEND_PORT}`,
             browserName: 'chromium',
@@ -212,6 +235,18 @@ export default defineConfig({
           testMatch: /(recovery|activity-indicator-error)\.spec\.ts/,
           use: {
             baseURL: `http://localhost:${ERROR_FRONTEND_PORT}`,
+            browserName: 'chromium',
+            trace: 'retain-on-failure',
+          },
+        },
+        // VIB-149 — mermaid uses its own fixture (turn-with-mermaid)
+        // so the success fixture stays unchanged and existing specs
+        // keep their content assertions.
+        {
+          name: 'mock-mermaid',
+          testMatch: /mermaid-render\.spec\.ts/,
+          use: {
+            baseURL: `http://localhost:${MERMAID_FRONTEND_PORT}`,
             browserName: 'chromium',
             trace: 'retain-on-failure',
           },

@@ -4,6 +4,7 @@
 // and `data-tool-call` parts to <ToolCard>. Source order is preserved
 // because `MessagePrimitive.Parts` walks the parts array.
 
+import type React from 'react';
 import Markdown from 'react-markdown';
 import {
   MessagePrimitive,
@@ -13,9 +14,40 @@ import {
 } from '@assistant-ui/react';
 import { ThinkingDetails } from './ThinkingDetails';
 import { ToolCard } from './ToolCard';
+import { MermaidBlock } from './MermaidBlock';
+
+// VIB-149 — react-markdown `code` override. ```mermaid fences detour to
+// `MermaidBlock`; everything else falls through to the default <code>
+// (markdown renders pre+code as usual).
+//
+// react-markdown 10 passes `className` like `language-<lang>` for fenced
+// code blocks and only ever calls the override for the inner <code> —
+// the outer <pre> is added by the markdown renderer itself, which is
+// fine for non-mermaid blocks. For mermaid we render a top-level <div>
+// instead, and react-markdown is content to put that inside <pre>; we
+// could fight that with a `pre` override too, but the visual is
+// negligible (a thin wrapper) and the extra override surface adds
+// complexity for ~zero benefit.
+type CodeRendererProps = {
+  className?: string;
+  children?: React.ReactNode;
+};
+
+function CodeRenderer({ className, children, ...rest }: CodeRendererProps) {
+  const lang = /language-([^\s]+)/.exec(className ?? '')?.[1];
+  if (lang === 'mermaid') {
+    const source = typeof children === 'string' ? children : String(children ?? '');
+    return <MermaidBlock source={source.replace(/\n$/, '')} />;
+  }
+  return (
+    <code className={className} {...rest}>
+      {children}
+    </code>
+  );
+}
 
 const TextPart: TextMessagePartComponent = ({ text }) => (
-  <Markdown>{text}</Markdown>
+  <Markdown components={{ code: CodeRenderer }}>{text}</Markdown>
 );
 
 function UserMessage() {

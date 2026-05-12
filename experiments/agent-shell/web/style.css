@@ -1012,3 +1012,349 @@ body {
   outline: 2px solid #4a6fa8;
   outline-offset: 1px;
 }
+
+/* ─── VIB-149: drop-ins ─────────────────────────────────────────────── */
+
+/* Execution status badge */
+.exec-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.05em 0.5em;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+  background: #1a1f2c;
+  color: #cbd1dc;
+  border: 1px solid #2a2f3a;
+}
+.exec-status-badge-dot {
+  width: 0.55em;
+  height: 0.55em;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+}
+.exec-status-badge.is-idle { color: #8aa1c2; }
+.exec-status-badge.is-running { color: #5dd3ad; }
+.exec-status-badge.is-running .exec-status-badge-dot {
+  animation: exec-status-badge-pulse 1.4s ease-in-out infinite;
+}
+.exec-status-badge.is-queued { color: #d9b35f; }
+.exec-status-badge.is-error {
+  color: #fa9a9a;
+  border-color: #6b3535;
+  background: #2b1818;
+}
+.exec-status-badge.is-awaiting-approval { color: #b58dff; }
+@keyframes exec-status-badge-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+.shell-exec-badge { margin-inline-start: 0.5rem; }
+
+/* Context-usage gauge — same SVG geometry as VK ContextUsageGauge. */
+.context-usage-gauge {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.context-usage-gauge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.15em 0.45em;
+  background: transparent;
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 0.4em;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+}
+.context-usage-gauge-btn:hover:not([aria-disabled='true']) {
+  background: #181c25;
+  border-color: #2a2f3a;
+}
+.context-usage-gauge-btn[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.55;
+}
+.context-usage-gauge-svg { width: 1.1em; height: 1.1em; }
+.context-usage-gauge-track { stroke: #2a2f3a; }
+.context-usage-gauge-progress {
+  transition: stroke-dashoffset 0.4s ease-out;
+}
+.context-usage-gauge-progress.is-empty { stroke: #2a2f3a; }
+.context-usage-gauge-progress.is-low { stroke: #5dd3ad; }
+.context-usage-gauge-progress.is-medium { stroke: #cdd35d; }
+.context-usage-gauge-progress.is-high { stroke: #d99e5f; }
+.context-usage-gauge-progress.is-critical { stroke: #ec6464; }
+.context-usage-gauge-pct {
+  font-variant-numeric: tabular-nums;
+  color: #cbd1dc;
+}
+
+.context-usage-popover {
+  position: absolute;
+  top: calc(100% + 0.35rem);
+  right: 0;
+  z-index: 25;
+  min-width: 260px;
+  max-width: min(320px, 92vw);
+  padding: 0.75rem 0.85rem;
+  background: #121620;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.55rem;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  font-size: 0.85rem;
+}
+.context-usage-popover-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.35rem;
+}
+.context-usage-popover-title { font-weight: 600; letter-spacing: 0.02em; }
+.context-usage-popover-close {
+  background: transparent;
+  border: 0;
+  color: #8aa1c2;
+  font-size: 1.1rem;
+  cursor: pointer;
+}
+.context-usage-popover-summary {
+  font-variant-numeric: tabular-nums;
+  color: #cbd1dc;
+  margin-bottom: 0.5rem;
+}
+.context-usage-popover-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0;
+}
+.context-usage-popover-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.1rem 0.15rem;
+  border-radius: 0.25rem;
+}
+.context-usage-popover-row[data-measured='false'] {
+  color: #6e7793;
+}
+.context-usage-popover-row-label {
+  margin: 0;
+  text-transform: lowercase;
+}
+.context-usage-popover-row-value {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.context-usage-popover-row-hint { color: #5dd3ad; }
+.context-usage-popover-note {
+  margin: 0.5rem 0 0;
+  color: #8aa1c2;
+  font-size: 0.78rem;
+}
+.shell-context-gauge { align-self: center; }
+
+/* Mermaid block */
+.mermaid-block {
+  margin: 0.5rem 0;
+  padding: 0;
+  background: #ffffff;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.4rem;
+  overflow: hidden;
+}
+.mermaid-block.is-pending,
+.mermaid-block.is-error {
+  background: #121620;
+  padding: 0.6rem 0.8rem;
+}
+.mermaid-block-spinner {
+  color: #8aa1c2;
+  font-style: italic;
+}
+.mermaid-block-error { margin: 0 0 0.4rem; }
+.mermaid-block-source {
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+  background: #0d1018;
+  color: #cbd1dc;
+  font-size: 0.85rem;
+  overflow-x: auto;
+}
+.mermaid-block-iframe {
+  display: block;
+  background: #ffffff;
+}
+
+/* Slash-command popover */
+.slash-popover {
+  position: absolute;
+  bottom: calc(100% + 0.5rem);
+  left: 0;
+  z-index: 30;
+  min-width: 280px;
+  max-width: min(420px, 92vw);
+  background: #121620;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.55rem;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  padding: 0.4rem;
+}
+.slash-popover-body { display: flex; flex-direction: column; }
+.slash-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.slash-popover-item {
+  display: flex;
+  flex-direction: column;
+  padding: 0.4rem 0.55rem;
+  background: transparent;
+  border: 0;
+  border-radius: 0.35rem;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+}
+.slash-popover-item:hover,
+.slash-popover-item[data-highlighted] {
+  background: #1f2532;
+}
+.slash-popover-item-label {
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #cbd1dc;
+}
+.slash-popover-item-description {
+  font-size: 0.78rem;
+  color: #8aa1c2;
+}
+.composer-form { position: relative; }
+.composer-form > .composer-row { position: relative; }
+
+/* Session picker rename pencil + name surface */
+.session-picker-item {
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+}
+.session-picker-item-btn { flex: 1; min-width: 0; }
+.session-picker-item-rename {
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  color: #8aa1c2;
+  cursor: pointer;
+  padding: 0 0.5rem;
+  font-size: 1rem;
+  border-radius: 0.3rem;
+}
+.session-picker-item-rename:hover:not(:disabled) {
+  background: #1f2532;
+  color: #cbd1dc;
+}
+.session-picker-item-rename:disabled { opacity: 0.35; cursor: default; }
+.session-picker-item-primary {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.session-picker-item-name {
+  font-weight: 600;
+  color: #e6e7ea;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-picker-item-cwd-secondary {
+  font-size: 0.78rem;
+  color: #8aa1c2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Rename dialog */
+.rename-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 1rem;
+}
+.rename-dialog {
+  width: min(420px, 96vw);
+  background: #121620;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.6rem;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  padding: 1rem 1.1rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.rename-dialog-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.rename-dialog-title { margin: 0; font-size: 1rem; }
+.rename-dialog-close {
+  background: transparent;
+  border: 0;
+  color: #8aa1c2;
+  font-size: 1.15rem;
+  cursor: pointer;
+}
+.rename-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.rename-dialog-field { display: flex; flex-direction: column; gap: 0.25rem; }
+.rename-dialog-field-label {
+  font-size: 0.78rem;
+  color: #8aa1c2;
+  text-transform: lowercase;
+}
+.rename-dialog-input {
+  padding: 0.45rem 0.55rem;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.35rem;
+  background: #0d1018;
+  color: #e6e7ea;
+  font: inherit;
+}
+.rename-dialog-input:focus { outline: 1px solid #5dd3ad; outline-offset: 0; }
+.rename-dialog-error { margin: 0; font-size: 0.82rem; }
+.rename-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.45rem;
+}
+.rename-dialog-cancel,
+.rename-dialog-submit {
+  padding: 0.4rem 0.85rem;
+  border-radius: 0.35rem;
+  border: 1px solid #2a2f3a;
+  cursor: pointer;
+  font: inherit;
+}
+.rename-dialog-cancel { background: transparent; color: #cbd1dc; }
+.rename-dialog-submit { background: #1f4c3d; color: #e6e7ea; border-color: #2d6f59; }
+.rename-dialog-submit:disabled { opacity: 0.55; cursor: default; }

@@ -8,6 +8,7 @@ import {
   type ChangeEventHandler,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { ComposerPrimitive } from '@assistant-ui/react';
 import {
   AssistantRuntimeProvider,
   useAgentShellRuntime,
@@ -15,6 +16,9 @@ import {
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
 import { SessionPicker } from './components/SessionPicker';
+import { ContextUsageGauge } from './components/ContextUsageGauge';
+import { ExecutionStatusBadge } from './components/ExecutionStatusBadge';
+import { deriveExecutionStatus } from './components/executionStatus';
 
 // VIB-136 — model + reasoning-effort selectors persisted in
 // localStorage. State is `string | undefined`: `undefined` means the
@@ -186,46 +190,98 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
   // bug; see VIB-130).
   const showThinking = state.isRunning && !state.currentRunHasContent;
 
+  // VIB-149 — derived execution status. `error` wins (sticky banner),
+  // then `running`, then `idle`. `queued` and `awaiting-approval` are
+  // reserved for v0.2 — passing `override` here is how the v0.2 callers
+  // will exercise them once they're wired.
+  const execStatus = deriveExecutionStatus({
+    isRunning: state.isRunning,
+    lastError: error,
+  });
+
+  // VIB-149 — `/dump` slash command emits a JSON snapshot of the current
+  // session state for diagnostic copy/paste. We choose `console.log` +
+  // clipboard write rather than mutating the message log because v0.1
+  // is single-session and writing into the agent's transcript would
+  // poison its context for the next turn. Falls back to console when
+  // clipboard write fails (e.g., insecure context, no permission).
+  const dumpSession = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const snapshot = {
+      session_id: sessionId,
+      cwd: activeSessionCwd ?? cwd,
+      timestamp: new Date().toISOString(),
+      messages: state.messages,
+      runtime: { model, effort },
+      contextUsage: state.contextUsage,
+    };
+    const text = JSON.stringify(snapshot, null, 2);
+    console.log('[agent-shell] session dump:', snapshot);
+    if (window.navigator?.clipboard?.writeText) {
+      void window.navigator.clipboard.writeText(text).catch(() => {
+        /* clipboard write blocked — console log is the fallback record */
+      });
+    }
+  }, [
+    sessionId,
+    activeSessionCwd,
+    cwd,
+    state.messages,
+    state.contextUsage,
+    model,
+    effort,
+  ]);
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <main className="shell">
-        <header className="shell-header">
-          <h1 className="shell-title">agent-shell</h1>
-          <div className="shell-session">
-            session: <code>{sessionId ?? '(creating…)'}</code>
-            {state.isRunning && <span className="shell-running">running</span>}
-          </div>
-          <SessionPicker currentSessionId={sessionId} />
-        </header>
-        <CwdBanner
-          cwd={cwd}
-          activeSessionCwd={activeSessionCwd}
-          cwdMissing={cwdMissing}
-          onSubmit={setCwd}
-          error={sseError}
-        />
-        <RuntimeSelectorBanner
-          model={model}
-          effort={effort}
-          onModelChange={setModel}
-          onEffortChange={setEffort}
-        />
+      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+        <main className="shell">
+          <header className="shell-header">
+            <h1 className="shell-title">agent-shell</h1>
+            <div className="shell-session">
+              session: <code>{sessionId ?? '(creating…)'}</code>
+              <ExecutionStatusBadge
+                status={execStatus}
+                className="shell-exec-badge"
+              />
+            </div>
+            <ContextUsageGauge
+              info={state.contextUsage}
+              className="shell-context-gauge"
+            />
+            <SessionPicker currentSessionId={sessionId} />
+          </header>
+          <CwdBanner
+            cwd={cwd}
+            activeSessionCwd={activeSessionCwd}
+            cwdMissing={cwdMissing}
+            onSubmit={setCwd}
+            error={sseError}
+          />
+          <RuntimeSelectorBanner
+            model={model}
+            effort={effort}
+            onModelChange={setModel}
+            onEffortChange={setEffort}
+          />
 
-        <MessageList />
-        <ThinkingIndicator visible={showThinking} />
-        <PendingBanner
-          pending={state.pendingMessages}
-          onCancel={cancelPending}
-        />
-        <Composer
-          isRunning={state.isRunning}
-          sessionReady={!!sessionId}
-          cwdMissing={cwdMissing}
-          error={error}
-          onNewSession={handleNewSession}
-          onSendPending={submitPending}
-        />
-      </main>
+          <MessageList />
+          <ThinkingIndicator visible={showThinking} />
+          <PendingBanner
+            pending={state.pendingMessages}
+            onCancel={cancelPending}
+          />
+          <Composer
+            isRunning={state.isRunning}
+            sessionReady={!!sessionId}
+            cwdMissing={cwdMissing}
+            error={error}
+            onNewSession={handleNewSession}
+            onSendPending={submitPending}
+            onDumpSession={dumpSession}
+          />
+        </main>
+      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
     </AssistantRuntimeProvider>
   );
 }

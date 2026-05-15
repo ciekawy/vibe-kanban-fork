@@ -242,6 +242,49 @@ describe('VIB-137 — VK session import', () => {
     expect(list.filter((r) => r.source === 'vk').length).toBe(1);
   });
 
+  // VIB-141 — GET /api/sessions/:id must fall through to the VK dir after
+  // the env.sessionDir miss; otherwise the picker 404s on every VK row click.
+  it('GET /api/sessions/:id resolves a VK id with a vk-shaped payload', async () => {
+    writeVkProcess(VK_ID_A, 'p1', '{"Stdout":"hi"}\n', 8_000);
+    writeVkProcess(VK_ID_A, 'p2', '{"Stdout":"hi"}\n', 9_000);
+
+    const app = buildRoutes();
+    const { status, body } = await getJson(app, `/api/sessions/${VK_ID_A}`);
+    expect(status).toBe(200);
+    const payload = body as Record<string, unknown>;
+    expect(payload.session_id).toBe(VK_ID_A);
+    expect(payload.status).toBe('released');
+    expect(payload.source).toBe('vk');
+    expect(payload.currentRunId).toBeNull();
+    expect(payload.lastActivityAt).toBe(9_000 * 1000);
+    // VK rows don't have a single backing JSONL — the route must NOT
+    // expose a misleading `logPath` pointing into env.sessionDir.
+    expect(payload.logPath).toBeUndefined();
+  });
+
+  it('GET /api/sessions/:id returns 404 for ids that match neither native nor VK', async () => {
+    // Seed an unrelated VK session so the dir exists; the requested id is
+    // not present in either tree.
+    writeVkProcess(VK_ID_A, 'p1', '{"Stdout":"hi"}\n', 9_000);
+    const unknown = '00000000-0000-4000-8000-000000000000';
+
+    const app = buildRoutes();
+    const { status, body } = await getJson(app, `/api/sessions/${unknown}`);
+    expect(status).toBe(404);
+    expect((body as { error: string }).error).toBe('session_not_found');
+  });
+
+  it('GET /api/sessions/:id 404s a VK-shaped id when AGENT_SHELL_VK_SESSION_DIR is unset', async () => {
+    // Belt-and-braces: with VK import disabled, a VK-looking id should still
+    // 404 (not accidentally hit the VK probe and resolve from a default).
+    delete process.env.AGENT_SHELL_VK_SESSION_DIR;
+    writeVkProcess(VK_ID_A, 'p1', '{"Stdout":"hi"}\n', 9_000);
+
+    const app = buildRoutes();
+    const { status } = await getJson(app, `/api/sessions/${VK_ID_A}`);
+    expect(status).toBe(404);
+  });
+
   it('skips session ids that are not lowercase UUIDs', async () => {
     // Uppercase UUID under a lowercase shard — unlikely but not validated
     // before R1; would have shown up in GET but 404'd on POST.

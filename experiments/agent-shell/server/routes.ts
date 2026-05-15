@@ -18,7 +18,7 @@ import {
 import { Emitter } from './agui.ts';
 import { contextWindowFor } from './context-usage.ts';
 import { openSseChannel, type SseChannel } from './sse.ts';
-import { isVkSessionId, listVkSessions } from './vk-sessions.ts';
+import { getVkSession, isVkSessionId, listVkSessions } from './vk-sessions.ts';
 import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
 
 export function buildRoutes(): Hono {
@@ -193,16 +193,36 @@ export function buildRoutes(): Hono {
     // the /events route).
     const diskPath = join(env.sessionDir, `${id}.jsonl`);
     const summary = await summarizeSessionFile(diskPath, id);
-    if (!summary) return c.json({ error: 'session_not_found' }, 404);
-    return c.json({
-      session_id: summary.id,
-      cwd: summary.cwd,
-      status: summary.status,
-      currentRunId: null,
-      lastActivityAt: summary.last_active_at,
-      logPath: diskPath,
-      ...(summary.name ? { name: summary.name } : {}),
-    });
+    if (summary) {
+      return c.json({
+        session_id: summary.id,
+        cwd: summary.cwd,
+        status: summary.status,
+        currentRunId: null,
+        lastActivityAt: summary.last_active_at,
+        logPath: diskPath,
+        ...(summary.name ? { name: summary.name } : {}),
+      });
+    }
+    // VIB-141 — VK fallback. POST `/messages` already distinguishes
+    // VK-imported ids from unknown ones (403 vs 404); without this branch
+    // GET would 404 a VK row clicked in the picker because the JSONL lives
+    // under `env.vkSessionDir`, not `env.sessionDir`. Mirror the row shape
+    // produced by `listVkSessions` (read-only, `source: 'vk'`).
+    if (env.vkSessionDir) {
+      const vk = await getVkSession(env.vkSessionDir, id);
+      if (vk) {
+        return c.json({
+          session_id: vk.id,
+          cwd: vk.cwd,
+          status: vk.status,
+          source: vk.source,
+          currentRunId: null,
+          lastActivityAt: vk.last_active_at,
+        });
+      }
+    }
+    return c.json({ error: 'session_not_found' }, 404);
   });
 
   app.get('/api/sessions/:id/events', (c) => {

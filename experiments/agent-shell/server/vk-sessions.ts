@@ -170,3 +170,18 @@ export async function isVkSessionId(
     return false;
   }
 }
+
+// VIB-141 — single-session lookup used by `GET /api/sessions/:id` to back
+// the session-picker's click-to-load on VK rows. Same shape constraints as
+// `listVkSessions` / `isVkSessionId`; returns undefined when the id is
+// malformed, the shard tree is missing, or the session has no process
+// JSONLs (i.e., the same "empty session shell" filter the list applies).
+export async function getVkSession(
+  vkDir: string,
+  id: string,
+): Promise<VkSessionSummary | undefined> {
+  if (id.length < 2) return undefined;
+  const prefix = id.slice(0, 2);
+  if (!isValidVkShardAndId(prefix, id)) return undefined;
+  return summarizeVkSession(join(vkDir, prefix, id), id);
+}

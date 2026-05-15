@@ -1,0 +1,4 @@
+{"Stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/work/vk-fixture\",\"session_id\":\"deadbeef-2222-4222-8222-222222222222\",\"model\":\"claude-opus-4-7\"}\n"}
+{"Stdout": "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_trunc\",\"role\":\"assistant\",\"content\":[]}}}\n"}
+{"Stdout": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}\n"}
+{"Stdout": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi from a turn that got"}

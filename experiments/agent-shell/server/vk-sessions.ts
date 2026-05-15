@@ -185,3 +185,57 @@ export async function getVkSession(
   if (!isValidVkShardAndId(prefix, id)) return undefined;
   return summarizeVkSession(join(vkDir, prefix, id), id);
 }
+
+// VIB-159 — list the per-process JSONL paths for a VK session, sorted by
+// mtime ascending (= turn order from the user's perspective; each
+// `processes/<pid>.jsonl` is one VK `codingagent` run = one turn). Used
+// by `vk-replay.ts` to drive the per-turn replay loop. Returns an empty
+// list when the id is malformed, the shard tree is missing, or no process
+// files exist — matching the "empty shell" filter `listVkSessions` /
+// `getVkSession` already apply at the row level.
+export interface VkProcessFile {
+  processId: string;
+  path: string;
+  mtimeMs: number;
+}
+
+export async function listVkProcesses(
+  vkDir: string,
+  sessionId: string,
+): Promise<VkProcessFile[]> {
+  if (sessionId.length < 2) return [];
+  const prefix = sessionId.slice(0, 2);
+  if (!isValidVkShardAndId(prefix, sessionId)) return [];
+  const processesPath = join(vkDir, prefix, sessionId, 'processes');
+  let entries: string[];
+  try {
+    entries = await readdir(processesPath);
+  } catch {
+    return [];
+  }
+  const out: VkProcessFile[] = [];
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (!entry.endsWith('.jsonl')) return;
+      const path = join(processesPath, entry);
+      try {
+        const s = await stat(path);
+        out.push({
+          processId: entry.slice(0, -'.jsonl'.length),
+          path,
+          mtimeMs: s.mtimeMs,
+        });
+      } catch {
+        /* skip unreadable */
+      }
+    }),
+  );
+  // Stable order: mtime ascending; tie-break by processId so two files
+  // with identical mtimes (rare; same-tick writes) replay deterministically.
+  out.sort((a, b) =>
+    a.mtimeMs !== b.mtimeMs
+      ? a.mtimeMs - b.mtimeMs
+      : a.processId.localeCompare(b.processId),
+  );
+  return out;
+}

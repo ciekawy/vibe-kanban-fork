@@ -144,6 +144,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     setCwd,
     submitPending,
     cancelPending,
+    readOnly,
   } = useAgentShellRuntime({ model, effort });
 
   // "New session" path: best-effort DELETE the current session so the
@@ -251,6 +252,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
             />
             <SessionPicker currentSessionId={sessionId} />
           </header>
+          {readOnly && <ReadOnlyBanner />}
           <CwdBanner
             cwd={cwd}
             activeSessionCwd={activeSessionCwd}
@@ -279,10 +281,36 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
             onNewSession={handleNewSession}
             onSendPending={submitPending}
             onDumpSession={dumpSession}
+            readOnly={readOnly}
           />
         </main>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
     </AssistantRuntimeProvider>
+  );
+}
+
+// VIB-159 — read-only history banner. Rendered above the cwd banner when
+// the bound session resolved with `source: 'vk'`. The composer also
+// renders disabled in this mode (`readOnly` is forwarded). Pure-CSS
+// styling lives alongside the existing banner classes; we lean on the
+// generic `cwd-banner` selector for layout parity.
+function ReadOnlyBanner() {
+  return (
+    <div
+      className="readonly-banner"
+      data-testid="readonly-banner"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="readonly-banner-icon" aria-hidden="true">
+        📁
+      </span>
+      <span className="readonly-banner-text">
+        <strong>Read-only VK session</strong>
+        {' — '}replay only. New messages are disabled because this session
+        was imported from a Vibe Kanban install.
+      </span>
+    </div>
   );
 }
 

@@ -66,6 +66,12 @@ interface ComposerProps {
   // VIB-149 — exposed to the slash adapter so `/dump` can serialize the
   // current state. Optional; when omitted `/dump` shows a stub message.
   onDumpSession?: () => void;
+  // VIB-159 — true when the bound session is a VK import (read-only).
+  // POST /messages 403s server-side; this prop is the UX affordance —
+  // disables Send, swaps the status line, and keeps a "New session"
+  // escape hatch usable so the user can navigate out of the read-only
+  // view back to a fresh native session.
+  readOnly?: boolean;
 }
 
 export function Composer({
@@ -76,19 +82,22 @@ export function Composer({
   onNewSession,
   onSendPending,
   onDumpSession,
+  readOnly = false,
 }: ComposerProps) {
-  const status = error
-    ? `Error: ${error}`
-    : isRunning
-      ? 'Running… (typing now queues for next boundary)'
-      : sessionReady
-        ? 'Ready'
-        : cwdMissing
-          ? 'Set a working directory above to start a session.'
-          : 'Connecting…';
+  const status = readOnly
+    ? 'Read-only — VK session replay (use New session to write)'
+    : error
+      ? `Error: ${error}`
+      : isRunning
+        ? 'Running… (typing now queues for next boundary)'
+        : sessionReady
+          ? 'Ready'
+          : cwdMissing
+            ? 'Set a working directory above to start a session.'
+            : 'Connecting…';
 
   return (
-    <div className="composer">
+    <div className="composer" data-readonly={readOnly ? 'true' : undefined}>
       <div className="composer-status">
         <span className={error || cwdMissing ? 'err' : ''}>{status}</span>
         <button type="button" className="composer-new" onClick={onNewSession}>
@@ -108,6 +117,7 @@ export function Composer({
           sessionReady={sessionReady}
           cwdMissing={cwdMissing}
           onSendPending={onSendPending}
+          readOnly={readOnly}
         />
       </ComposerPrimitive.Root>
     </div>
@@ -119,11 +129,13 @@ function ComposerInputArea({
   sessionReady,
   cwdMissing,
   onSendPending,
+  readOnly,
 }: {
   isRunning: boolean;
   sessionReady: boolean;
   cwdMissing: boolean;
   onSendPending: (text: string) => void | Promise<void>;
+  readOnly: boolean;
 }) {
   const runtime = useAssistantRuntime();
   const composerRuntime = useComposerRuntime({ optional: true });
@@ -140,22 +152,28 @@ function ComposerInputArea({
   // VIB-151 — Send stays enabled while a turn is in flight: submitting
   // queues the message for the next boundary instead of dispatching now.
   // The only disable axes are "no session yet" and "empty text".
-  const sendDisabled = !sessionReady || !hasText;
+  // VIB-159 — `readOnly` (VK-imported sessions) adds a third axis;
+  // POST /messages would 403 server-side, so we fail closed in the UI.
+  const sendDisabled = readOnly || !sessionReady || !hasText;
 
   // VIB-111: when cwd is missing the disabled Send button gets a tooltip
   // pointing at the banner above it, so a hover reveals why nothing happens.
   // VIB-151: while a run is in flight, Send is *enabled* and submitting
   // queues the message for the next turn boundary. The tooltip reflects
   // that intent so the user knows the click won't be ignored.
-  const sendTitle = cwdMissing
-    ? 'Set a working directory in the banner above to enable sending.'
-    : !hasText
-      ? 'Type a message first.'
-      : !sessionReady
-        ? 'Waiting for a session to be created…'
-        : isRunning
-          ? 'Agent is running — your message will deliver at the next turn boundary.'
-          : undefined;
+  // VIB-159: read-only takes precedence so the user sees the explanation
+  // even on an empty composer (where `!hasText` would otherwise win).
+  const sendTitle = readOnly
+    ? 'Read-only VK session — click "New session" to start a writable one.'
+    : cwdMissing
+      ? 'Set a working directory in the banner above to enable sending.'
+      : !hasText
+        ? 'Type a message first.'
+        : !sessionReady
+          ? 'Waiting for a session to be created…'
+          : isRunning
+            ? 'Agent is running — your message will deliver at the next turn boundary.'
+            : undefined;
 
   const handleSend = useCallback(() => {
     if (sendDisabled || !composerRuntime) return;
@@ -173,18 +191,25 @@ function ComposerInputArea({
   // VIB-151 — intercept Ctrl/⌘+Enter while a turn is running. Without this
   // ComposerPrimitive.Input's `submitMode="ctrlEnter"` would call
   // `composerRuntime.send()` which routes through `onNew` and POSTs to
-  // `/messages` — getting back a 409 from the server. Idle Ctrl+Enter
-  // continues to use the primitive's built-in handler.
+  // `/messages` — getting back a 409 from the server.
+  // VIB-159 R1 (review-loop fix) — same trap exists in `readOnly` mode:
+  // when `readOnly && !isRunning` the primitive's built-in submit path
+  // would still fire on Ctrl/⌘+Enter and POST /messages → 403 from the
+  // server (then surface as a stale `sseError` toast). Hard-block the
+  // keyboard submit in either gate (`readOnly` OR `isRunning`); the
+  // `handleSend` branch below is reached only for `isRunning` because
+  // `sendDisabled` already includes `readOnly` and short-circuits.
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (!isRunning) return;
+      if (!isRunning && !readOnly) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
+        if (readOnly) return; // never submit on a read-only session
         handleSend();
       }
     },
-    [isRunning, handleSend],
+    [isRunning, readOnly, handleSend],
   );
 
   return (

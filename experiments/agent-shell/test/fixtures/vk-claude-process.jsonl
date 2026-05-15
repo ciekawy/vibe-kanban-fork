@@ -1,0 +1,11 @@
+{"Stderr":"warning: shutting down telemetry exporter (test stub)\n"}
+{"Stdout":"{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/work/vk-fixture\",\"session_id\":\"00bba3d5-26a2-4dc4-912d-bd48ece0859d\",\"model\":\"claude-opus-4-7\",\"tools\":[\"Bash\",\"Read\"]}\n"}
+{"Stdout":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Resumed prompt: please summarise this fixture in two words.\"}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_vk_001\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi from \"}}"}
+{"Stdout":"}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"VK replay\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_stop\",\"index\":0}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}\n"}
+{"Stdout":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":42,\"result\":\"Hi from VK replay\",\"usage\":{\"input_tokens\":120,\"output_tokens\":4}}\n"}

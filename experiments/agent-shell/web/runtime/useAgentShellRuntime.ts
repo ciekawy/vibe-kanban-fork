@@ -131,6 +131,15 @@ export interface UseAgentShellRuntimeResult {
   // The banner row is removed when `MidTurnCanceled` lands on SSE (server
   // is authoritative; no optimistic local removal in v0.1).
   cancelPending: (pendingId: string) => Promise<void>;
+  // VIB-159 — true when the bound session resolved from VK's session
+  // directory (`source: 'vk'` in GET /api/sessions/:id). The composer
+  // renders read-only and the App shows a "Read-only VK session"
+  // banner when this is set. POST /messages already 403s for VK ids
+  // (VIB-137) so the disabled state is a UX affordance, not a
+  // correctness gate. Defaults to `false` until the GET-restore
+  // probe lands so a brief mount window doesn't disable a native
+  // session.
+  readOnly: boolean;
 }
 
 const CWD_STORAGE_KEY = 'agent-shell.cwd';
@@ -261,6 +270,12 @@ export function useAgentShellRuntime(
   // compact mode and surface "saved but not yet applied" via a pending
   // hint when the two diverge.
   const [activeSessionCwd, setActiveSessionCwd] = useState<string | undefined>();
+  // VIB-159 — captured from the GET-restore probe's `source` field.
+  // `'vk'` means the bound session is a Vibe Kanban import (read-only:
+  // POST /messages 403s). Composer disables Send and the App shows a
+  // banner when this is `true`. Native sessions never set it; a fresh
+  // POST-created session is implicitly native.
+  const [readOnly, setReadOnly] = useState(false);
 
   // VIB-118 — read the URL once at mount. `opts.initialSessionId` (caller
   // prop) wins for testability. If neither is present, restore is skipped.
@@ -323,10 +338,16 @@ export function useAgentShellRuntime(
           // user changed `?cwd=` between visits or cleared
           // localStorage; the server-recorded value is the truth.
           const body = (await res.json().catch(() => undefined)) as
-            | { cwd?: string }
+            | { cwd?: string; source?: string }
             | undefined;
           if (typeof body?.cwd === 'string' && body.cwd) {
             setActiveSessionCwd(body.cwd);
+          }
+          // VIB-159 — surface `source: 'vk'` so the composer + banner
+          // can render read-only affordances. Native rows omit `source`
+          // (or set it to 'native') — either case leaves readOnly false.
+          if (body?.source === 'vk') {
+            setReadOnly(true);
           }
           setCreatedSessionId(initialSessionId);
           setSseError(undefined);
@@ -791,6 +812,7 @@ export function useAgentShellRuntime(
     setCwd,
     submitPending,
     cancelPending,
+    readOnly,
   };
 }
 

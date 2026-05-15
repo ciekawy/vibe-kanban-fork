@@ -19,6 +19,7 @@ import { Emitter } from './agui.ts';
 import { contextWindowFor } from './context-usage.ts';
 import { openSseChannel, type SseChannel } from './sse.ts';
 import { getVkSession, isVkSessionId, listVkSessions } from './vk-sessions.ts';
+import { replayVkSession } from './vk-replay.ts';
 import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
 
 export function buildRoutes(): Hono {
@@ -225,7 +226,11 @@ export function buildRoutes(): Hono {
     return c.json({ error: 'session_not_found' }, 404);
   });
 
-  app.get('/api/sessions/:id/events', (c) => {
+  // VIB-159 — handler is async so we can `await isVkSessionId(...)` before
+  // branching into VK vs native disk replay. The earlier sync version
+  // worked because every branch produced a `Response` synchronously
+  // (`openSseChannel` returns immediately and runs `onReady` lazily).
+  app.get('/api/sessions/:id/events', async (c) => {
     const id = c.req.param('id');
     const s = get(id);
 
@@ -237,6 +242,54 @@ export function buildRoutes(): Hono {
     // (without ?replay=true) falls into the same branch and sends a minimal
     // RunStarted+RunFinished so the client stays in a stable ready state.
     if (!s) {
+      // VIB-159 — VK branch comes BEFORE native disk replay. A VK uuid
+      // would never collide with `<id>.jsonl` under env.sessionDir
+      // (different directories, astronomical UUID-collision odds), but
+      // checking VK first is also semantically correct: a request for a
+      // VK uuid that we didn't recognise as VK would silently degrade
+      // into the native "empty replay" path and look like a healthy
+      // session with no history. Honouring `?replay=true` here matches
+      // the native branch so the frontend hook's replay/warm-reconnect
+      // dichotomy carries through.
+      if (env.vkSessionDir && (await isVkSessionId(env.vkSessionDir, id))) {
+        const wantsReplay = c.req.query('replay') === 'true';
+        const vkDir = env.vkSessionDir;
+        return openSseChannel(c, {
+          async onReady(ch) {
+            if (wantsReplay) {
+              let count = 0;
+              for await (const ev of replayVkSession(vkDir, id)) {
+                if (ch.closed) break;
+                await ch.send(ev);
+                count += 1;
+              }
+              // Mirror the native `Custom { name: 'replay_complete' }`
+              // sentinel so the frontend hook flips out of replay mode
+              // and a reconnect uses the warm path (no full re-replay).
+              if (!ch.closed) {
+                await ch.send({
+                  type: 'Custom',
+                  name: 'replay_complete',
+                  value: { count },
+                });
+              }
+            } else if (!ch.closed) {
+              // Warm-reconnect path: minimal terminal pair so the
+              // reducer stays ready without re-feeding the full
+              // (non-idempotent) replay stream.
+              const runId = 'vk-replay-terminal';
+              await ch.send({ type: 'RunStarted', threadId: id, runId });
+              await ch.send({
+                type: 'RunFinished',
+                runId,
+                outcome: { type: 'success' },
+              });
+            }
+            ch.close();
+          },
+          onClose() { /* read-only — no live tail to clean up */ },
+        });
+      }
       const diskPath = join(env.sessionDir, `${id}.jsonl`);
       const wantsReplay = c.req.query('replay') === 'true';
       return openSseChannel(c, {

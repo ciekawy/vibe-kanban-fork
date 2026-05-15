@@ -85,6 +85,37 @@ body {
 }
 .err { color: #ff8b8b; }
 
+/* VIB-159 — read-only banner for VK-imported sessions. Sits above the cwd
+ * banner so the "this is read-only" affordance is the first thing the
+ * user sees on a /sessions/<vk-uuid> URL. The amber accent matches the
+ * cwd-banner-pending hint; both signal "you are looking at history, not
+ * a writable surface". */
+.readonly-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.75rem 0 0.25rem;
+  padding: 0.55rem 0.85rem;
+  background: #2a2410;
+  border: 1px solid #5a4a1a;
+  border-radius: 8px;
+  color: #f0d08a;
+  font-size: 0.86rem;
+}
+.readonly-banner-icon {
+  font-size: 1.1rem;
+  line-height: 1;
+}
+.readonly-banner-text strong {
+  color: #f7e0a0;
+  font-weight: 600;
+  margin-right: 0.15rem;
+}
+.composer[data-readonly='true'] .composer-input,
+.composer[data-readonly='true'] .composer-send-icon {
+  opacity: 0.55;
+}
+
 .cwd-banner {
   margin: 0.75rem 0 0.25rem;
   padding: 0.75rem 0.9rem;

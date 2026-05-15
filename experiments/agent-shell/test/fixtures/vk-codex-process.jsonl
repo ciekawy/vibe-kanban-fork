@@ -1,0 +1,4 @@
+{"Stderr":"2026-05-06T12:54:04.209799Z ERROR codex_app_server: bubblewrap unavailable\n"}
+{"Stdout":"{\"id\":1,\"result\":{\"userAgent\":\"vibe-codex-executor/0.121.0\",\"codexHome\":\"/home/coder/.codex\",\"platformOs\":\"linux\"}}\n"}
+{"Stdout":"{\"method\":\"thread/started\",\"params\":{\"threadId\":\"019dfd54-fixture\",\"cwd\":\"/work/vk-fixture\"}}\n"}
+{"Stdout":"{\"id\":2,\"result\":{\"thread\":{\"id\":\"019dfd54-fixture\",\"path\":\"/home/coder/.codex/sessions/2026/05/06/rollout.jsonl\"}}}\n"}

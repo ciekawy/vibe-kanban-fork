@@ -833,6 +833,18 @@ body {
 .session-picker-item.is-released .session-picker-item-cwd {
   color: #6a7280;
 }
+/* VIB-141 — VK rows carry both `is-released` (status) and `is-vk` (source)
+ * but, unlike native released rows, they ARE selectable (read-only history
+ * view via the GET /api/sessions/:id VK fallback added in PR #77). Restore
+ * pointer affordance + lift the opacity slightly so the user reads them as
+ * "archival but clickable" rather than "disabled". */
+.session-picker-item.is-vk .session-picker-item-btn {
+  opacity: 0.85;
+  cursor: pointer;
+}
+.session-picker-item.is-vk .session-picker-item-cwd {
+  color: #9aa6b4;
+}
 .session-picker-item-cwd {
   font-size: 0.85rem;
   color: #cfe1ff;

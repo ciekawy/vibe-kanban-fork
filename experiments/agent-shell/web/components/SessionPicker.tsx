@@ -59,6 +59,10 @@ interface SessionSummary {
   status: 'ready' | 'running' | 'failed' | 'released';
   // VIB-149 — optional user-set thread name.
   name?: string;
+  // VIB-137 — `'vk'` rows are imported from a VK install's sessions/
+  // tree and are read-only-but-openable. `'native'` rows behave per
+  // pre-VIB-137 semantics. Absent on older server builds.
+  source?: 'native' | 'vk';
 }
 
 interface SessionPickerProps {
@@ -277,18 +281,26 @@ function SessionPickerRow({
   onSelect: (id: string) => void;
   onRenameRequest: () => void;
 }) {
-  // VIB-135 round 1 review: released sessions are non-restorable. The
-  // GET /api/sessions/:id route only resolves the in-memory active
-  // session, so a released id 404s and the runtime hook's stale-id
-  // fallthrough silently spawns a fresh unrelated session. Until cold-
-  // restore from disk lands, render the row as disabled with a tooltip
-  // explaining why. Read-only state still earns its place in the list
-  // (so users can see what was there) but cannot be selected.
+  // VIB-135 round 1 review: released *native* sessions are non-restorable.
+  // The GET /api/sessions/:id route only resolves the in-memory active
+  // session, so a released native id 404s and the runtime hook's
+  // stale-id fallthrough silently spawns a fresh unrelated session.
+  // Until cold-restore from disk lands, render the row as disabled with
+  // a tooltip explaining why.
+  //
+  // VIB-137 + VIB-141 — VK rows arrive with `status: 'released'` (they're
+  // read-only) AND `source: 'vk'`. GET /api/sessions/:id now has a VK
+  // fallback (PR #77) so a click resolves correctly. Treat VK rows as
+  // selectable; keep the "released" styling so the user sees they're
+  // archival.
   const isReleased = session.status === 'released';
+  const isVk = session.source === 'vk';
+  const isReadOnlyNative = isReleased && !isVk;
   const classes = [
     'session-picker-item',
     isCurrent ? 'is-current' : '',
     isReleased ? 'is-released' : '',
+    isVk ? 'is-vk' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -313,12 +325,14 @@ function SessionPickerRow({
         // navigation. Pressing Enter/Space on a `<button type="button">`
         // with no `onClick` is a no-op, so no extra key handler is
         // required to block keyboard activation.
-        onClick={isReleased ? undefined : () => onSelect(session.id)}
-        aria-disabled={isReleased ? 'true' : undefined}
+        onClick={isReadOnlyNative ? undefined : () => onSelect(session.id)}
+        aria-disabled={isReadOnlyNative ? 'true' : undefined}
         title={
-          isReleased
+          isReadOnlyNative
             ? 'Session has been released; full history view coming in a follow-up.'
-            : undefined
+            : isVk
+              ? 'VK session — read-only history view.'
+              : undefined
         }
       >
         {/* VIB-149 — if the session has been renamed, show the name as

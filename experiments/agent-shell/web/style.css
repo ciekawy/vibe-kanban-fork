@@ -1436,3 +1436,195 @@ body {
 .rename-dialog-cancel { background: transparent; color: #cbd1dc; }
 .rename-dialog-submit { background: #1f4c3d; color: #e6e7ea; border-color: #2d6f59; }
 .rename-dialog-submit:disabled { opacity: 0.55; cursor: default; }
+
+/* ─── VIB-161: settings panel ──────────────────────────────────────── */
+
+/* Header gear button. Matches the visual weight of `.session-picker-toggle`
+ * so the right-edge utility cluster reads as a coherent group. */
+.settings-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  background: transparent;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.settings-trigger:hover { background: #1f2a3d; }
+.settings-trigger:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+.settings-trigger-icon { font-size: 0.95rem; line-height: 1; }
+
+/* Radix Dialog overlay. Full-viewport scrim that intercepts outside
+ * clicks (closes the dialog by default via Radix). z-index sits above
+ * the session-picker overlay (50) to win when both happen to overlap. */
+.settings-panel-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.55);
+  /* `animation-duration` doubles as a feature flag for
+   * prefers-reduced-motion below. */
+  animation: settings-panel-fade-in 140ms ease-out;
+}
+
+/* Desktop modal (≥768px): centered on viewport. Mobile sheet rules
+ * override geometry in the @media block below. The dark colors and
+ * border radius mirror the existing rename-dialog so the surface
+ * reads as part of the same design family. */
+.settings-panel {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 61;
+  width: min(480px, 92vw);
+  max-height: min(80vh, 720px);
+  display: flex;
+  flex-direction: column;
+  background: #121620;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.6rem;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  animation: settings-panel-pop-in 160ms ease-out;
+}
+.settings-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid #2a2f3a;
+  flex-shrink: 0;
+}
+.settings-panel-title {
+  margin: 0;
+  font-size: 1rem;
+  color: #e6e7ea;
+}
+.settings-panel-close {
+  width: 2rem;
+  height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  color: #9aa0a6;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.settings-panel-close:hover {
+  background: #1a1f2b;
+  color: #cfe1ff;
+}
+.settings-panel-close:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+.settings-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.75rem 1rem 1rem;
+}
+.settings-panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+.settings-panel-section:last-child { margin-bottom: 0; }
+.settings-panel-section-title {
+  margin: 0;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #8aa1c2;
+}
+.settings-panel-section-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #8aa1c2;
+  line-height: 1.4;
+}
+.settings-panel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.settings-panel-field-label {
+  font-size: 0.85rem;
+  color: #cbd1dc;
+}
+.settings-panel-field-select {
+  padding: 0.45rem 0.55rem;
+  background: #0d1018;
+  color: #e6e7ea;
+  border: 1px solid #2a2f3a;
+  border-radius: 0.35rem;
+  font: inherit;
+}
+.settings-panel-field-select:focus {
+  outline: 1px solid #5dd3ad;
+  outline-offset: 0;
+}
+.settings-panel-field-hint {
+  font-size: 0.75rem;
+  color: #6a7280;
+  line-height: 1.4;
+}
+
+@keyframes settings-panel-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes settings-panel-pop-in {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); }
+  to   { opacity: 1; transform: translate(-50%, -50%); }
+}
+@keyframes settings-panel-slide-up {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+
+/* Mobile sheet (<768px). Full-width, pinned to the bottom of the
+ * viewport, slide-up entrance. The 100dvh fallback chain matches the
+ * shell so the sheet respects the dynamic viewport (URL bar + virtual
+ * keyboard) rather than fighting it. The 768px breakpoint here is
+ * specific to this panel (the issue body locks it); the surrounding
+ * @media (max-width: 640px) elsewhere in this file governs unrelated
+ * layout and is intentionally untouched. */
+@media (max-width: 767px) {
+  .settings-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: none;
+    width: 100%;
+    max-height: 92vh;
+    max-height: 92dvh;
+    border-radius: 0.6rem 0.6rem 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    animation: settings-panel-slide-up 200ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-panel-overlay,
+  .settings-panel { animation: none; }
+}

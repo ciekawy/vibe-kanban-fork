@@ -16,6 +16,7 @@ import {
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
 import { SessionPicker } from './components/SessionPicker';
+import { SettingsTrigger } from './components/SettingsTrigger';
 import { ContextUsageGauge } from './components/ContextUsageGauge';
 import { ExecutionStatusBadge } from './components/ExecutionStatusBadge';
 import { deriveExecutionStatus } from './components/executionStatus';
@@ -251,6 +252,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
               className="shell-context-gauge"
             />
             <SessionPicker currentSessionId={sessionId} />
+            <SettingsTrigger />
           </header>
           {readOnly && <ReadOnlyBanner />}
           <CwdBanner

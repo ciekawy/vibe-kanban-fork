@@ -407,22 +407,57 @@ body {
   max-width: 80%;
 }
 
+/* VIB-163 — assistant messages render flush (no bubble frame). Background,
+ * border, and border-radius are dropped so markdown sits directly on the
+ * page like a docs page. Horizontal padding is zeroed to align text to
+ * the thread column edge; vertical rhythm is governed by markdown's own
+ * paragraph margins. `flex: 1` stays so the body fills the row inside
+ * the flex `.bubble` parent. The `bubble-assistant` class name is
+ * preserved (E2E specs key on it). */
 .bubble-assistant .bubble-body {
-  background: #11141b;
-  border: 1px solid #2a2f3a;
+  padding: 0;
+  border-radius: 0;
   flex: 1;
 }
 
+/* VIB-163 — turn boundary: consecutive assistant messages get a thin
+ * top divider so a sequence of streamed assistant turns stays scannable
+ * without bubble frames. User → assistant transitions don't need the
+ * divider because the user bubble already carries its own visual
+ * boundary. */
+.bubble-assistant + .bubble-assistant {
+  margin-top: 0.25rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #2a2f3a;
+}
+
+/* VIB-163 — terminal-status indicators render as inline pills at the
+ * tail of the assistant message instead of inheriting a bubble frame
+ * color. `display: inline-flex` keeps each pill sized to its content
+ * (not stretched to row width) and pushes it to its own line because
+ * markdown paragraphs above are block-level. */
 .bubble-error {
+  display: inline-flex;
+  align-items: center;
   margin-top: 0.5rem;
+  padding: 0.1rem 0.55rem;
+  background: rgba(255, 139, 139, 0.1);
+  border: 1px solid rgba(255, 139, 139, 0.4);
+  border-radius: 999px;
   color: #ff8b8b;
-  font-size: 0.85rem;
+  font-size: 0.78rem;
 }
 .bubble-meta {
+  display: inline-flex;
+  align-items: center;
   margin-top: 0.5rem;
+  padding: 0.1rem 0.55rem;
+  background: rgba(154, 160, 166, 0.1);
+  border: 1px solid #2a2f3a;
+  border-radius: 999px;
   color: #9aa0a6;
-  font-size: 0.8rem;
-  font-style: italic;
+  font-size: 0.78rem;
+  font-style: normal;
 }
 
 .thinking {

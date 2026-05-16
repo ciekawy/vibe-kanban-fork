@@ -37,6 +37,22 @@ import type { AgUiEvent } from '../shared/agui-types.ts';
 const FIXTURE_DIR = join(import.meta.dir, 'fixtures');
 const CLAUDE_FIXTURE = join(FIXTURE_DIR, 'vk-claude-process.jsonl');
 const CODEX_FIXTURE = join(FIXTURE_DIR, 'vk-codex-process.jsonl');
+// VIB-164 — Claude session with thinking via partial-message
+// `stream_event` mode (the real VK Claude executor path: VK runs claude
+// with the equivalent of `--include-partial-messages`). Asserts the
+// replay path produces `Custom { name: 'thinking' }` events.
+const CLAUDE_THINKING_STREAM_FIXTURE = join(
+  FIXTURE_DIR,
+  'vk-claude-thinking-stream.jsonl',
+);
+// VIB-164 — Claude session with thinking via whole-message `assistant`
+// line (the fallback path when partial-message events weren't captured).
+// Asserts handleAssistantLine's `thinking` block branch is exercised
+// through replay.
+const CLAUDE_THINKING_WHOLE_FIXTURE = join(
+  FIXTURE_DIR,
+  'vk-claude-thinking-whole.jsonl',
+);
 // VIB-159 R1 (review-loop fix #2) — Claude process killed mid-stream:
 // has 3 valid stream-json lines (system init, message_start,
 // content_block_start text), then a 4th `Stdout` envelope whose inner
@@ -193,6 +209,62 @@ describe('replayVkProcess (unit)', () => {
     // Should NOT also emit `vk_replay_skipped` — the process IS
     // Claude-shaped, just incomplete.
     expect(customs.find((c) => c.name === 'vk_replay_skipped')).toBeUndefined();
+  });
+
+  it('emits Custom thinking events from a partial-message stream-event thinking block (VIB-164)', async () => {
+    // VK runs Claude with partial-message stream events: thinking arrives
+    // as `content_block_start { type: thinking }` + N
+    // `content_block_delta { thinking_delta }` + `content_block_stop`.
+    // Pre-VIB-164 verification confirmed real VK sessions contain these
+    // envelopes; this test pins the contract that replayVkProcess feeds
+    // them through the Emitter so the reducer can build a thinking part.
+    const sid = '11bba3d5-26a2-4dc4-912d-bd48ece08111';
+    const path = placeProcess(sid, 'p-think-1', CLAUDE_THINKING_STREAM_FIXTURE);
+    const events = await collect(replayVkProcess(path, sid, 'p-think-1'));
+    const customs = events.filter(
+      (e): e is Extract<AgUiEvent, { type: 'Custom' }> => e.type === 'Custom',
+    );
+    const thinking = customs.filter((c) => c.name === 'thinking');
+    expect(thinking.length).toBeGreaterThanOrEqual(2);
+    const reconstructed = thinking
+      .map((c) => (c.value as { delta?: string }).delta ?? '')
+      .join('');
+    expect(reconstructed).toBe('Let me reason step by step.');
+    // Each thinking event references the same assistant hostId — the
+    // upstream `message.id`. Reducer keys thinking parts by this id, so
+    // a wrong/missing messageId would prevent the thinking part from
+    // attaching to the right assistant bubble.
+    const ids = new Set(
+      thinking.map((c) => (c.value as { messageId?: string }).messageId),
+    );
+    expect(ids).toEqual(new Set(['msg_vk_think_001']));
+    // The host bubble that owns the thinking part must have been opened
+    // by the emitter (lazy openHost on the first content block). Without
+    // a TextMessageStart, the reducer would lazy-create the assistant
+    // message — but checking the explicit Start here pins the partial-
+    // message emitter's `openHost` contract.
+    const start = events.find(
+      (e) => e.type === 'TextMessageStart' && e.messageId === 'msg_vk_think_001',
+    );
+    expect(start).toBeDefined();
+  });
+
+  it('emits a Custom thinking event from a whole-message assistant thinking block (VIB-164)', async () => {
+    // Fallback path: when VK captured only the whole-message `assistant`
+    // line (no preceding stream_event partials), handleAssistantLine
+    // walks `message.content` and emits Custom thinking for each
+    // `{type:'thinking'}` block. This test pins that branch through replay.
+    const sid = '22bba3d5-26a2-4dc4-912d-bd48ece08222';
+    const path = placeProcess(sid, 'p-think-w', CLAUDE_THINKING_WHOLE_FIXTURE);
+    const events = await collect(replayVkProcess(path, sid, 'p-think-w'));
+    const customs = events.filter(
+      (e): e is Extract<AgUiEvent, { type: 'Custom' }> => e.type === 'Custom',
+    );
+    const thinking = customs.filter((c) => c.name === 'thinking');
+    expect(thinking).toHaveLength(1);
+    const v = thinking[0]!.value as { messageId?: string; delta?: string };
+    expect(v.messageId).toBe('msg_vk_think_whole_001');
+    expect(v.delta).toBe('Whole-message reasoning here.');
   });
 
   it('emits vk_replay_skipped + synthetic RunFinished for a non-Claude process', async () => {

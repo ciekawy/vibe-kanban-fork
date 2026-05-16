@@ -1,0 +1,14 @@
+{"Stdout":"{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/work/vk-think\",\"session_id\":\"11bba3d5-26a2-4dc4-912d-bd48ece08111\",\"model\":\"claude-opus-4-7\",\"tools\":[\"Bash\",\"Read\"]}\n"}
+{"Stdout":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Think hard, then say hi.\"}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_vk_think_001\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me \"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"reason step by step.\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"abc123\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_stop\",\"index\":0}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi.\"}}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_stop\",\"index\":1}}\n"}
+{"Stdout":"{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}\n"}
+{"Stdout":"{\"type\":\"assistant\",\"message\":{\"id\":\"msg_vk_think_001\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Let me reason step by step.\",\"signature\":\"abc123\"},{\"type\":\"text\",\"text\":\"Hi.\"}]}}\n"}
+{"Stdout":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":42,\"result\":\"Hi.\",\"usage\":{\"input_tokens\":120,\"output_tokens\":7}}\n"}

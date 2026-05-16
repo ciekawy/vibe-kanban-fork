@@ -1,0 +1,4 @@
+{"Stdout":"{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/work/vk-think-whole\",\"session_id\":\"22bba3d5-26a2-4dc4-912d-bd48ece08222\",\"model\":\"claude-opus-4-7\",\"tools\":[\"Bash\"]}\n"}
+{"Stdout":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Whole-mode think.\"}}\n"}
+{"Stdout":"{\"type\":\"assistant\",\"message\":{\"id\":\"msg_vk_think_whole_001\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Whole-message reasoning here.\",\"signature\":\"sigwhole\"},{\"type\":\"text\",\"text\":\"Done.\"}]}}\n"}
+{"Stdout":"{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":11,\"result\":\"Done.\",\"usage\":{\"input_tokens\":50,\"output_tokens\":3}}\n"}

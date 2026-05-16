@@ -35,11 +35,20 @@ A lightweight YAML front matter protocol for structured agent-to-agent communica
 
 ## Protocol Specification
 
+### Version compatibility
+
+| Version | Notes |
+|---|---|
+| `1.0` | Baseline. All fields below except `topic` are defined here. |
+| `1.1` | Additive: introduces optional `topic` field for **multi-source fan-in projection** (see Pattern 4). Receivers compatible with `1.0` MUST ignore unknown fields and continue working; senders MAY use `topic` only when calling a receiver known to support `1.1`. No breaking change on the wire. |
+
+**When to bump to `1.1`**: only the messages that use the `topic` field need to declare `a2a_version: "1.1"`. All other messages can stay at `1.0`. Each message is self-describing.
+
 ### Front Matter Schema (every A2A message)
 
 ```yaml
 ---
-a2a_version: "1.0"
+a2a_version: "1.0"                                                    # or "1.1" if using topic
 invocation_id: "<unique per message; ISO8601-ts + 4 random chars>"
 from_session_id: "<sender's session ID>"
 intent: <dispatch | review | harvest | ping | callback>
@@ -47,6 +56,7 @@ in_response_to: "<invocation_id of the message you're replying to>"   # required
 callback_session_id: "<session to resume when done>"                  # optional; for forward calls
 status: <complete | partial | error>                                  # required for callbacks
 max_hops: <integer ≥ 0>                                               # remaining-budget (see below)
+topic: "<short-stable-identifier>"                                    # OPTIONAL (1.1+); see Pattern 4
 ---
 
 <message body — plain text below the front matter>
@@ -56,14 +66,21 @@ max_hops: <integer ≥ 0>                                               # remain
 
 | Field | Required | Notes |
 |-------|----------|-------|
-| `a2a_version` | yes | Always `"1.0"` for this version |
-| `invocation_id` | yes | **Unique per message**. Used for idempotency/dedupe. Format: `<ISO8601-ts>-<4-random-chars>` |
+| `a2a_version` | yes | `"1.0"` (baseline) or `"1.1"` (when using `topic`). Receivers MUST ignore unknown fields. |
+| `invocation_id` | yes | **Unique per message**. Used **only for idempotency/dedupe** — NOT an ordering key (see "Ordering invariant" below). Format: `<ISO8601-ts>-<4-random-chars>` |
 | `from_session_id` | yes | Sender's session ID, from `mcp__vibe_kanban__get_context().session_id` |
 | `intent` | yes | One of: `dispatch`, `review`, `harvest`, `ping`, `callback` |
 | `in_response_to` | callbacks | The `invocation_id` of the message being responded to |
 | `callback_session_id` | optional | Where to send the result; if absent, no callback expected |
 | `status` | callbacks | `complete` (final), `partial` (interim update), `error` |
 | `max_hops` | yes | Budget for further A2A emissions in this chain — see Loop Control below |
+| `topic` | optional (1.1+) | Stable short identifier (lowercase-kebab) that groups messages from N senders for fan-in projection. See Pattern 4. |
+
+### Ordering invariant (clarification for 1.0 and 1.1)
+
+`invocation_id` is **dedup-only**, not an ordering key. Although the format includes an ISO8601 timestamp, that timestamp is **sender-clock** and is not guaranteed monotonic across sources. The canonical ordered axis on the receiver side is **the message-log append order of the underlying transport** (e.g. `mcp__vibe_kanban__list_messages(session_id=<receiver>)` order, or whatever the transport surfaces).
+
+This matters for `topic` projection (Pattern 4): "latest" means latest in receiver-side append order, not latest by `invocation_id` timestamp.
 
 ### Intent Values
 
@@ -222,6 +239,95 @@ Quick status: what have you completed so far? Report in under 200 words.
 ```
 
 The target session receives `max_hops: 1`, decrements to `0` in the callback, and stops the chain there.
+
+---
+
+### Pattern 4: Multi-source fan-in by `topic` (v1.1)
+
+**Use when**: an orchestrator session expects callbacks from **N independent senders** that share a logical concern, and the orchestrator needs to project a coherent latest-per-sender view across all of them — e.g. dispatching N parallel research workspaces and aggregating their final reports, or running N peer-review sessions against one implementation and collecting verdicts.
+
+**Mechanism**: senders include an identical `topic:` field in every message belonging to the same conversation. Receivers (orchestrators) project the message log per topic.
+
+```yaml
+---
+a2a_version: "1.1"
+invocation_id: "2026-05-12T10:00:00Z-a1b2"
+from_session_id: "<sender-A session id>"
+intent: callback
+in_response_to: "<the orchestrator's dispatch invocation_id>"
+status: complete
+max_hops: 0
+topic: "vib-143-group-research"     # shared across all senders for this conversation
+---
+
+Group A complete. Findings: ...
+```
+
+**Receiver-side projection contract**:
+
+> For each `topic`, the orchestrator's projected state is **the latest-appended message per `from_session_id` within that topic, after `invocation_id` dedupe, in receiver-side message-log append order**.
+
+**Algorithm** (pseudocode):
+
+```
+def project_topic(messages, topic):
+    seen_invocations = set()
+    latest_per_sender = {}     # from_session_id -> message
+    for msg in messages_in_receiver_append_order:
+        if msg.a2a_version not in ("1.0", "1.1"): continue
+        if msg.get("topic") != topic: continue
+        if msg.invocation_id in seen_invocations: continue   # dedupe redelivery
+        seen_invocations.add(msg.invocation_id)
+        latest_per_sender[msg.from_session_id] = msg          # later append overwrites
+    return latest_per_sender
+```
+
+Critically, **the sort key is receiver-side append order**, NOT `invocation_id` timestamp (see "Ordering invariant" above). A "partial" callback followed by a "complete" callback from the same sender within the same topic → the complete is the one in the projection.
+
+**Cost on the receiver** (not free, even though additive on the wire):
+
+1. A YAML front-matter parser that surfaces the `topic` field (most agent harnesses already parse front matter for A2A detection — extending the parser to expose `topic` is trivial).
+2. A per-receiver projection over message-log history when the orchestrator wants to "see all topic-X state at once". O(n) over the receiver's message log per call.
+3. This SKILL doc + dispatch templates referencing `topic` where multi-source fan-in is intended.
+
+**No new infrastructure**: no broker, no service, no schema migration, no separate index — the receiver's existing message log IS the substrate.
+
+**When NOT to use `topic`**: single-sender dispatch + single callback (the existing 1.0 chain semantics with `in_response_to` already cover that — adding `topic` just adds noise).
+
+**Example: orchestrator dispatching N workspaces with shared topic**:
+
+```python
+ctx = mcp__vibe_kanban__get_context()
+my_session_id = ctx.session_id
+shared_topic = "vib-148-impl-wave-1"
+
+for sub_issue in [vib149, vib150, vib151]:
+    mcp__vibe_kanban__start_workspace(
+        name=sub_issue.name,
+        executor="CLAUDE_CODE",
+        repositories=[...],
+        issue_id=sub_issue.id,
+        prompt=f"""---
+a2a_version: "1.1"
+invocation_id: "{generate_id()}"
+from_session_id: "{my_session_id}"
+intent: dispatch
+callback_session_id: "{my_session_id}"
+max_hops: 1
+topic: "{shared_topic}"
+---
+
+You are dispatched to implement {sub_issue.simple_id}. When done, callback with:
+- a2a_version: "1.1"
+- topic: "{shared_topic}"
+- intent: callback
+- in_response_to: "<this invocation_id>"
+- status: complete
+"""
+    )
+```
+
+Then the orchestrator, after all callbacks arrive, projects `topic: "vib-148-impl-wave-1"` to get the latest report from each sub-issue worker. Self-loop guard still applies (`from_session_id != my_session_id`).
 
 ---
 

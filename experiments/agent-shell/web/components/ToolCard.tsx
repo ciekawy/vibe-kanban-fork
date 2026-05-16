@@ -5,6 +5,14 @@
 // argsJson falls back to the raw text. Result and args are independently
 // truncated past 200 chars with a per-section "show more" toggle.
 //
+// VIB-138 — two-level fold: the card itself is now collapsible. Default
+// state mirrors VIB-164's `<ThinkingDetails>` recipe — open on mount so
+// streaming activity is visible, then auto-collapse on the parent
+// message's running→done transition. User toggles between transitions
+// persist. Single tool-call sequences render this card directly (no
+// outer wrapper); multi-tool sequences nest these inside
+// `<ToolSequenceFold>` which keeps the inner card's own fold behavior.
+//
 // VIB-174 — when the argsJson is a VK live consumer payload (shape:
 // `{ action_type: {...}, status: {...} }`), we render rich variants:
 //   • FileEdit → inline diff via <pre> with diff-aware syntax classes
@@ -20,8 +28,9 @@ import {
   type DataMessagePartComponent,
 } from '@assistant-ui/react';
 import { useVkLive } from '../runtime/vkLiveContext.tsx';
+import { summarizeToolArgs } from './toolSummary';
 
-type ToolCallData = {
+export type ToolCallData = {
   toolCallId: string;
   toolCallName: string;
   argsJson: string;
@@ -292,9 +301,21 @@ function AskUserQuestionCard({
   );
 }
 
-export const ToolCard: DataMessagePartComponent<ToolCallData> = ({ data }) => {
-  // Parent message terminal status drives the cancelled→pill mapping.
+interface ToolCardProps {
+  data: ToolCallData;
+  // VIB-138 — when nested inside `<ToolSequenceFold>`, the outer fold
+  // owns the open/close behavior for the whole sequence. Inner cards
+  // then default to collapsed (sequence already showed a summary line).
+  // When rendered standalone (single tool call), the card owns its own
+  // disclosure and defaults to open while the parent message is running.
+  nested?: boolean;
+}
+
+export function ToolCardView({ data, nested = false }: ToolCardProps) {
+  // Parent message terminal status drives the cancelled→pill mapping AND
+  // the default-open-during-streaming behavior (VIB-164 recipe).
   const messageStatus = useMessage((s) => s.status);
+  const isRunning = messageStatus?.type === 'running';
   const { toolCallName, argsJson, result } = data ?? {
     toolCallId: '',
     toolCallName: '?',
@@ -315,6 +336,22 @@ export const ToolCard: DataMessagePartComponent<ToolCallData> = ({ data }) => {
       : result !== undefined
         ? { label: 'done', cls: 'tool-pill tool-pill-done' }
         : { label: 'pending', cls: 'tool-pill tool-pill-pending' };
+
+  // VIB-138 — disclosure state. Standalone cards mirror ThinkingDetails:
+  // default open, auto-collapse on running→done. Nested cards (inside
+  // ToolSequenceFold) default collapsed — the outer fold already showed
+  // the user a summary, so a fully-expanded inner card would defeat the
+  // point of the two-level fold. Pending-approval keeps the card open
+  // regardless of nesting so the user sees the rich card immediately.
+  const [open, setOpen] = useState(nested ? !!pendingApproval : true);
+  const [prevIsRunning, setPrevIsRunning] = useState(isRunning);
+  if (isRunning !== prevIsRunning) {
+    setPrevIsRunning(isRunning);
+    // Only auto-toggle for standalone cards. Nested cards are owned by
+    // the outer fold's transition logic; collapsing them here would
+    // double-close (the outer collapses too on this transition).
+    if (!nested) setOpen(isRunning);
+  }
 
   // Rich VK rendering: detect by action_type discriminant.
   let richBody: React.ReactNode = null;
@@ -339,15 +376,54 @@ export const ToolCard: DataMessagePartComponent<ToolCallData> = ({ data }) => {
     }
   }
 
+  const summary = summarizeToolArgs(argsJson);
   return (
-    <aside className="tool-card" data-vk-live={isVkLive || undefined}>
+    <aside
+      className="tool-card"
+      data-vk-live={isVkLive || undefined}
+      data-open={open || undefined}
+      data-nested={nested || undefined}
+    >
       <header className="tool-header">
-        <span className="tool-name">Tool: {toolCallName}</span>
+        <button
+          type="button"
+          className="tool-disclosure"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span className="tool-chevron" aria-hidden="true">
+            {open ? '▾' : '▸'}
+          </span>
+          <span className="tool-icon" aria-hidden="true">🔧</span>
+          <span className="tool-name">{toolCallName}</span>
+          {summary && (
+            <>
+              <span className="tool-summary-sep" aria-hidden="true">·</span>
+              <span className="tool-summary">{summary}</span>
+            </>
+          )}
+        </button>
         <span className={pill.cls}>{pill.label}</span>
       </header>
-      {richBody}
-      {!richBody && <Preview label="args" text={tryPretty(argsJson)} />}
-      {result !== undefined && <Preview label="result" text={result} />}
+      {open && (
+        <div className="tool-body">
+          {richBody}
+          {!richBody && <Preview label="args" text={tryPretty(argsJson)} />}
+          {result !== undefined && <Preview label="result" text={result} />}
+        </div>
+      )}
     </aside>
   );
+}
+
+export const ToolCard: DataMessagePartComponent<ToolCallData> = ({ data }) => {
+  // Assistant-ui dispatch path: always standalone (single tool-call part
+  // from convertMessage). Multi-tool sequences are routed to
+  // `<ToolSequenceFold>` which then nests `<ToolCardView nested />`.
+  const safe: ToolCallData = data ?? {
+    toolCallId: '',
+    toolCallName: '?',
+    argsJson: '',
+  };
+  return <ToolCardView data={safe} />;
 };

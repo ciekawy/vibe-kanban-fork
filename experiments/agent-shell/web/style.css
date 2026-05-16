@@ -778,6 +778,106 @@ body {
 }
 .tool-toggle:hover { text-decoration: underline; }
 
+/* VIB-138 — two-level fold for consecutive tool calls.                 */
+/* Inner card collapsible: the existing `.tool-card` keeps its shell;   */
+/* the new `.tool-disclosure` button replaces the static name label and */
+/* `.tool-body` wraps the args/result/rich sections so they hide when   */
+/* the card is collapsed. The pill stays visible in both states so the  */
+/* user can scan status without expanding.                              */
+.tool-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tool-disclosure:hover .tool-name { color: #e6e9ee; }
+.tool-disclosure:focus-visible { outline: 1px solid #4b6fa8; outline-offset: 2px; }
+.tool-chevron {
+  display: inline-block;
+  width: 0.85rem;
+  color: #7a818c;
+  font-size: 0.78rem;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.tool-icon {
+  font-size: 0.85rem;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.tool-summary-sep {
+  color: #4a5060;
+  flex: 0 0 auto;
+}
+.tool-summary {
+  color: #8c93a0;
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tool-body { margin-top: 0.4rem; }
+
+/* Outer fold — wraps N inner cards. Single accent strip on the left   */
+/* visually groups the burst; collapsed state shows just the summary   */
+/* row so a long agentic turn reads as message → "5 tool calls" →     */
+/* message.                                                            */
+.tool-sequence {
+  margin: 0.5rem 0 0.5rem 0.25rem;
+  padding: 0.1rem 0 0.1rem 0.6rem;
+  border-left: 2px solid #2a2f3a;
+}
+.tool-sequence-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0.25rem 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 0.86rem;
+  text-align: left;
+  cursor: pointer;
+}
+.tool-sequence-summary:hover .tool-sequence-count { color: #e6e9ee; }
+.tool-sequence-summary:focus-visible {
+  outline: 1px solid #4b6fa8;
+  outline-offset: 2px;
+}
+.tool-sequence-count {
+  color: #c8ccd3;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+.tool-sequence-names {
+  color: #8c93a0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tool-sequence-body {
+  margin-top: 0.25rem;
+}
+/* Nested inner cards inside a sequence get a slightly tighter margin  */
+/* so the burst reads as one visual unit rather than N detached cards. */
+.tool-sequence-body .tool-card {
+  margin-left: 0;
+}
+
 .composer {
   display: flex;
   flex-direction: column;

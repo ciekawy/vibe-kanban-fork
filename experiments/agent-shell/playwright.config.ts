@@ -36,6 +36,12 @@ const REAL_FRONTEND_PORT = 5380 + PORT_OFFSET;
 const REAL_BACKEND_PORT = 5381 + PORT_OFFSET;
 const MERMAID_FRONTEND_PORT = 5480 + PORT_OFFSET;
 const MERMAID_BACKEND_PORT = 5481 + PORT_OFFSET;
+// VIB-138 — multi-tool burst fixture for the two-level-fold spec. Same
+// mock-fixture machinery, separate ports + fixture file. Booting a
+// dedicated server is cheaper than retrofitting an existing one with
+// conditional assertions for the burst case.
+const BURST_FRONTEND_PORT = 5580 + PORT_OFFSET;
+const BURST_BACKEND_PORT = 5581 + PORT_OFFSET;
 
 // VIB-120: mock-fixture webServers ALWAYS spawn fresh — never reuse an
 // existing server, even outside CI. Reuse was unsafe because a stale
@@ -168,6 +174,20 @@ const mermaidServer = {
   },
 };
 
+const burstServer = {
+  command: 'bun run dev',
+  url: `http://localhost:${BURST_FRONTEND_PORT}`,
+  reuseExistingServer: false,
+  timeout: 60_000,
+  env: {
+    AGENT_SHELL_FRONTEND_PORT: String(BURST_FRONTEND_PORT),
+    AGENT_SHELL_BACKEND_PORT: String(BURST_BACKEND_PORT),
+    AGENT_SHELL_MOCK_FIXTURE: 'test/fixtures/turn-with-tool-burst.jsonl',
+    AGENT_SHELL_MOCK_DELAY_MS: '50',
+    VITE_AGENT_SHELL_CWD: '/tmp',
+  },
+};
+
 export default defineConfig({
   testDir: './test/e2e',
   timeout: 30_000,
@@ -188,7 +208,7 @@ export default defineConfig({
     ? REAL_HAS_CLI
       ? [realServer]
       : []
-    : [successServer, errorServer, mermaidServer],
+    : [successServer, errorServer, mermaidServer, burstServer],
 
   projects: RUN_REAL
     ? [
@@ -247,6 +267,15 @@ export default defineConfig({
           testMatch: /mermaid-render\.spec\.ts/,
           use: {
             baseURL: `http://localhost:${MERMAID_FRONTEND_PORT}`,
+            browserName: 'chromium',
+            trace: 'retain-on-failure',
+          },
+        },
+        {
+          name: 'mock-burst',
+          testMatch: /tool-burst-fold\.spec\.ts/,
+          use: {
+            baseURL: `http://localhost:${BURST_FRONTEND_PORT}`,
             browserName: 'chromium',
             trace: 'retain-on-failure',
           },

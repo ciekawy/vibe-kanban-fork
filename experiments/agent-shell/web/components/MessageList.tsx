@@ -14,6 +14,7 @@ import {
 } from '@assistant-ui/react';
 import { ThinkingDetails } from './ThinkingDetails';
 import { ToolCard } from './ToolCard';
+import { ToolSequenceFold } from './ToolSequenceFold';
 import { MermaidBlock } from './MermaidBlock';
 
 // VIB-149 — react-markdown `code` override. ```mermaid fences detour to
@@ -80,6 +81,10 @@ function AssistantMessage() {
               by_name: {
                 thinking: ThinkingDetails,
                 'tool-call': ToolCard,
+                // VIB-138 — outer fold for consecutive tool-call bursts.
+                // Singletons remain `tool-call`; sequences are emitted
+                // here by convertMessage.
+                'tool-sequence': ToolSequenceFold,
               },
             },
           }}

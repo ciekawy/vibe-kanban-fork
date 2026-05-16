@@ -47,6 +47,7 @@ import {
   useState,
 } from 'react';
 import { applyAgUiEvent, initialState } from './reducer.ts';
+import { groupAssistantParts } from './groupParts.ts';
 import type {
   AgUiEvent,
   AgUiEventType,
@@ -920,24 +921,37 @@ export function useAgentShellRuntime(
           content: [{ type: 'text', text: tm.text }],
         };
       }
-      const content = tm.parts.map((p) => {
-        if (p.type === 'text') {
-          return { type: 'text' as const, text: p.text };
+      // VIB-138 — group consecutive tool-call parts into "tool sequences"
+      // for the outer fold. Singletons stay as `data-tool-call` so the
+      // existing inner-card renderer applies without an outer wrapper.
+      // Multi-tool runs emit one `data-tool-sequence` carrying the full
+      // ordered list, which `<ToolSequenceFold>` collapses to a single
+      // summary line by default.
+      const grouped = groupAssistantParts(tm.parts);
+      const content = grouped.map((g) => {
+        if (g.kind === 'text') {
+          return { type: 'text' as const, text: g.text };
         }
-        if (p.type === 'thinking') {
+        if (g.kind === 'thinking') {
           return {
             type: 'data-thinking' as const,
-            data: { thinking: p.thinking },
+            data: { thinking: g.thinking },
+          };
+        }
+        if (g.kind === 'tool-call') {
+          return {
+            type: 'data-tool-call' as const,
+            data: {
+              toolCallId: g.call.toolCallId,
+              toolCallName: g.call.toolCallName,
+              argsJson: g.call.argsJson,
+              result: g.call.result,
+            },
           };
         }
         return {
-          type: 'data-tool-call' as const,
-          data: {
-            toolCallId: p.toolCallId,
-            toolCallName: p.toolCallName,
-            argsJson: p.argsJson,
-            result: p.result,
-          },
+          type: 'data-tool-sequence' as const,
+          data: { calls: g.calls },
         };
       });
       // Rule B — empty `TextMessage` envelopes are valid. An assistant

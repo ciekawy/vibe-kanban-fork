@@ -51,20 +51,26 @@ test('mobile: viewport meta locks pinch-zoom (VIB-132)', async ({ page }) => {
   expect(normalized).toMatch(/user-scalable=no/);
 });
 
-test('mobile: shell uses dvh-aware min-height (VIB-132)', async ({ page }) => {
+test('mobile: shell uses dvh-aware height/min-height (VIB-132, VIB-175)', async ({
+  page,
+}) => {
   // Computed-px alone won't distinguish `100dvh` from `100vh` in headless
   // chromium without a virtual keyboard (both resolve to 667 at this
   // viewport), so an authored-rule check via CSSOM is the load-bearing
   // assertion: it inspects what's actually declared in the stylesheet.
   // CSSStyleDeclaration deduplicates properties on parse — only the last
-  // valid `min-height` value survives — so reading
-  // `getPropertyValue('min-height')` on the authored rule returns the
-  // dvh override iff it's authored AND the parser accepts it. If a future
-  // change removed the override (or a regressed browser dropped dvh), the
-  // value would fall back to `100vh` and this test would fail.
+  // valid value survives — so reading the property returns the dvh override
+  // iff it's authored AND the parser accepts it. If a future change removed
+  // the override (or a regressed browser dropped dvh), the value would fall
+  // back to `100vh` and this test would fail.
+  //
+  // VIB-175: `.shell` switched from `min-height: 100dvh` to `height: 100dvh`
+  // so the thread-viewport actually overflows + scrolls instead of letting
+  // the body scroll. Body keeps `min-height: 100dvh` because there is no
+  // upstream cap on the body — `min-height` is correct there.
   await page.goto('/?cwd=/tmp');
   const authored = await page.evaluate(() => {
-    function lookup(selector: string): string | null {
+    function lookup(selector: string, prop: string): string | null {
       for (const sheet of Array.from(document.styleSheets)) {
         let rules: CSSRuleList | undefined;
         try {
@@ -76,27 +82,31 @@ test('mobile: shell uses dvh-aware min-height (VIB-132)', async ({ page }) => {
         if (!rules) continue;
         for (const rule of Array.from(rules)) {
           if (rule instanceof CSSStyleRule && rule.selectorText === selector) {
-            return rule.style.getPropertyValue('min-height') || null;
+            return rule.style.getPropertyValue(prop) || null;
           }
         }
       }
       return null;
     }
-    return { shell: lookup('.shell'), body: lookup('body') };
+    return {
+      shellHeight: lookup('.shell', 'height'),
+      bodyMinHeight: lookup('body', 'min-height'),
+    };
   });
-  expect(authored.shell, 'authored .shell min-height').toBe('100dvh');
-  expect(authored.body, 'authored body min-height').toBe('100dvh');
+  expect(authored.shellHeight, 'authored .shell height').toBe('100dvh');
+  expect(authored.bodyMinHeight, 'authored body min-height').toBe('100dvh');
 
   // Supplemental smoke: with the override authored AND a 375x667 viewport,
-  // the computed value should also resolve to ≥ viewport height. 1px
+  // the computed value should also resolve to ~viewport height. 1px
   // tolerance for sub-pixel rounding (matches the existing horizontal-
   // overflow assertion in this file).
   const computedPx = await page.evaluate(() => {
     const shell = document.querySelector('.shell');
     if (!shell) return -1;
-    return parseFloat(window.getComputedStyle(shell).minHeight);
+    return parseFloat(window.getComputedStyle(shell).height);
   });
-  expect(computedPx, 'computed .shell min-height').toBeGreaterThanOrEqual(666);
+  expect(computedPx, 'computed .shell height').toBeGreaterThanOrEqual(666);
+  expect(computedPx, 'computed .shell height').toBeLessThanOrEqual(668);
 });
 
 test('mobile: cwd banner + composer + header fit a 375px viewport', async ({ page }) => {

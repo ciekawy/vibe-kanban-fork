@@ -54,11 +54,18 @@ body {
   max-width: 760px;
   margin: 0 auto;
   padding: 0 1rem 1rem;
-  min-height: 100vh;
+  height: 100vh;
   /* VIB-132 — same fallback chain as body so the shell's flex column
    * collapses against the dynamic viewport height (keyboard up → shell
-   * shrinks → composer stays in view) instead of the static one. */
-  min-height: 100dvh;
+   * shrinks → composer stays in view) instead of the static one.
+   * VIB-175 — switched from `min-height` to `height` so the shell is
+   * actually capped at the viewport height. With min-height alone the
+   * shell grew past the viewport when message stream got tall, and the
+   * body scrolled instead of `.thread-viewport`. That defeated the
+   * scroll-to-bottom affordance (no overflow → no scroll → arrow never
+   * showed). Capping the shell at 100dvh makes the thread-viewport
+   * overflow + scroll on its own, which is what users expect. */
+  height: 100dvh;
   /* VIB-121 — allow descendants to shrink below their content size so a
    * long token (UUID, URL, code line) cannot force the shell wider than
    * the viewport. */
@@ -951,6 +958,8 @@ body {
    * information density. */
   font-size: var(--chat-text-size);
   line-height: var(--chat-line-height);
+  /* VIB-175 — smooth height animation for shrink-on-blur. */
+  transition: max-height 200ms ease-out;
 }
 .composer-input:focus {
   outline: none;
@@ -2049,4 +2058,111 @@ body[data-density='compact'] .runtime-banner-select {
   /* Track the chat density so the runtime banner reads as part of the
    * same "session config" cluster across modes. */
   font-size: 0.74rem;
+}
+
+/* ─── VIB-175: sticky header/footer + scroll-to-bottom + shrink-on-blur ── */
+
+/* Thread outer wrapper: replaces .thread as the flex:1 child in the shell
+ * column. Hosts the floating scroll-to-bottom button via position:relative.
+ * .thread stays flex:1 inside it so the viewport still fills all available
+ * height. */
+.thread-outer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Zero-height sentinel placed after ThreadPrimitive.Messages. The
+ * IntersectionObserver in MessageList watches it against the .thread-viewport
+ * root to detect whether the user is at (or within 50px of) the bottom. */
+.thread-sentinel {
+  height: 0;
+  flex-shrink: 0;
+}
+
+/* Floating scroll-to-bottom arrow. Anchored to the bottom-right of the
+ * message stream (.thread-outer), above the sticky composer footer.
+ * Only rendered when !atBottom (via React conditional). */
+.scroll-to-bottom-btn {
+  position: absolute;
+  bottom: 0.75rem;
+  right: 0.75rem;
+  z-index: 20;
+  width: 2.25rem;
+  height: 2.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: #1f2a3d;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 50%;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 1.15rem;
+  line-height: 1;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+.scroll-to-bottom-btn:hover {
+  background: #2a3a52;
+}
+.scroll-to-bottom-btn:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+
+/* VIB-175 — shell-footer groups ThinkingIndicator + PendingBanner +
+ * Composer so the whole area can be sticky on mobile. On desktop the flex
+ * layout already keeps it at the bottom; the wrapper is transparent there. */
+.shell-footer {
+  flex-shrink: 0;
+}
+
+/* VIB-175 — composer shrinks to ~2 lines on blur so the user can read the
+ * message stream without the composer dominating the viewport. Content is
+ * preserved; the textarea re-expands to its auto-grow height on re-focus.
+ * Pure CSS via :focus-within — no React state needed.
+ *
+ * The clamped height = 2 lines × 1.4 line-height × 1em (≈13.6px at 0.85rem)
+ * + 1rem top+bottom padding = ~2.8em + 1rem. The transition on .composer-input
+ * smooths the collapse/expand. */
+.composer:not(:focus-within) .composer-input {
+  max-height: calc(2 * 1.4em + 1rem);
+  overflow-y: hidden;
+}
+
+/* VIB-175 — mobile sticky header + footer. At ≤767px the shell header
+ * becomes position:sticky so it stays at the top when the page overflows
+ * (e.g. many banners push the content taller than 100dvh). The shell-footer
+ * sticks to the bottom for the same reason, with safe-area-inset-bottom so
+ * the iOS home indicator doesn't overlap the composer.
+ *
+ * Compact padding pass: trim ~10-15% from header/footer height so the
+ * message stream gets more of the small viewport. */
+@media (max-width: 767px) {
+  .shell-header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: #0b0d12;
+    padding-top: 0.6rem;
+    padding-bottom: 0.5rem;
+  }
+  .shell-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    background: #0b0d12;
+    /* Respect iOS home indicator so it doesn't overlap the composer. */
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  /* Compact composer padding on mobile. */
+  .composer {
+    padding: 0.4rem 0.6rem;
+    margin-top: 0.25rem;
+  }
 }

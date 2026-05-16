@@ -306,21 +306,26 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
           />
 
           <MessageList />
-          <ThinkingIndicator visible={showThinking} />
-          <PendingBanner
-            pending={state.pendingMessages}
-            onCancel={cancelPending}
-          />
-          <Composer
-            isRunning={state.isRunning}
-            sessionReady={!!sessionId}
-            cwdMissing={cwdMissing}
-            error={error}
-            onNewSession={handleNewSession}
-            onSendPending={submitPending}
-            onDumpSession={dumpSession}
-            readOnly={readOnly}
-          />
+          {/* VIB-175 — shell-footer wraps the composer area so it can be
+           * position:sticky on mobile (≤767px) keeping the input always
+           * accessible above the virtual keyboard / bottom of viewport. */}
+          <div className="shell-footer">
+            <ThinkingIndicator visible={showThinking} />
+            <PendingBanner
+              pending={state.pendingMessages}
+              onCancel={cancelPending}
+            />
+            <Composer
+              isRunning={state.isRunning}
+              sessionReady={!!sessionId}
+              cwdMissing={cwdMissing}
+              error={error}
+              onNewSession={handleNewSession}
+              onSendPending={submitPending}
+              onDumpSession={dumpSession}
+              readOnly={readOnly}
+            />
+          </div>
         </main>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
       </VkLiveProvider>

@@ -80,34 +80,119 @@ body {
   min-width: 0;
 }
 
+/* VIB-183 — compact, sticky two-line chrome. Line 1 (.shell-header-row)
+ * is always visible. Line 2 (.shell-header-banners) is conditional on
+ * ReadOnly / VkLive banner state. The CwdBanner / RuntimeSelector live
+ * under a separate expand region (.shell-chrome-expanded) toggled by
+ * `.chrome-expand-toggle`. */
 .shell-header {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 1rem;
-  padding: 1rem 0 0.75rem;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.5rem 0 0.4rem;
   border-bottom: 1px solid #2a2f3a;
-  /* VIB-121 — wrap title + session-info onto two rows on narrow viewports
-   * (handled by the explicit @media block below; this just enables it). */
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: #0b0d12;
+}
+.shell-header-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  /* VIB-183 — row stays single-line on desktop; mobile uses an explicit
+   * truncation rule (see @media block below). flex-wrap allows the
+   * Sessions / Settings cluster to drop onto a second row only if the
+   * viewport is genuinely too narrow for line 1's content. */
   flex-wrap: wrap;
 }
 .shell-title {
-  font-size: 1.1rem;
+  font-size: 0.95rem;
   margin: 0;
+  flex-shrink: 0;
+  /* Subtle weight so the title doesn't visually outweigh the badge cluster
+   * to its right. */
+  font-weight: 600;
+  color: #cfe1ff;
 }
 .shell-session {
   color: #9aa0a6;
-  font-size: 0.85rem;
-  /* VIB-121 — let the long session UUID break inside the code element so
-   * it never forces horizontal overflow on narrow viewports. */
+  font-size: 0.78rem;
+  /* VIB-183 — collapse mid-row when space tightens. The full session id
+   * is exposed via the `title` attribute on the inner code element. */
   min-width: 0;
-  overflow-wrap: anywhere;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shell-session-label {
+  /* VIB-183 — label kept in DOM for context but hidden on tight rows;
+   * the code element below carries the session id directly. */
+  display: none;
 }
 .shell-session code {
   background: #1a1f2b;
-  padding: 0.1rem 0.35rem;
+  padding: 0.05rem 0.3rem;
   border-radius: 4px;
-  word-break: break-all;
+  font-size: 0.78rem;
+  /* Long ids truncate inline (full id available in tooltip) so line 1
+   * never exceeds its single-row budget. */
+  display: inline-block;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.chrome-expand-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  background: transparent;
+  color: #cfe1ff;
+  border: 1px solid #2a3f5a;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  flex-shrink: 0;
+  /* VIB-183 — push expand + sessions + settings cluster to the row's
+   * inline-end. The title + session-id + badge cluster stays left. */
+  margin-inline-start: auto;
+}
+.chrome-expand-toggle:hover {
+  background: #1f2a3d;
+}
+.chrome-expand-toggle:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 1px;
+}
+.chrome-expand-toggle[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+.chrome-expand-toggle-glyph {
+  font-size: 0.95rem;
+  line-height: 1;
+}
+.shell-header-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+/* VIB-183 — expanded chrome region. Slides open when the toggle is
+ * pressed, revealing the cwd + runtime banners. Visually grouped via
+ * a thin top border so it reads as part of the chrome rather than a
+ * disconnected card. */
+.shell-chrome-expanded {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.5rem 0 0.25rem;
 }
 .shell-running {
   margin-left: 0.5rem;
@@ -130,56 +215,67 @@ body {
   color: #ff8b8b;
 }
 
-/* VIB-159 — read-only banner for VK-imported sessions. Sits above the cwd
- * banner so the "this is read-only" affordance is the first thing the
- * user sees on a /sessions/<vk-uuid> URL. The amber accent matches the
- * cwd-banner-pending hint; both signal "you are looking at history, not
- * a writable surface". */
-.readonly-banner {
+/* VIB-183 — compact single-row banner for ReadOnly / VkLive modes.
+ * Shared visual frame; the variant class swaps the accent palette
+ * (amber for read-only, green for VK live — matches the pre-VIB-183
+ * banner colors so user mental-model carries over). The dismiss ✕
+ * writes to sessionStorage so the banner returns on reload. */
+.compact-banner {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  margin: 0.75rem 0 0.25rem;
-  padding: 0.55rem 0.85rem;
-  background: #2a2410;
-  border: 1px solid #5a4a1a;
-  border-radius: 8px;
-  color: #f0d08a;
-  font-size: 0.86rem;
+  gap: 0.4rem;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  line-height: 1.2;
 }
-.readonly-banner-icon {
-  font-size: 1.1rem;
+.compact-banner-icon {
+  font-size: 0.95rem;
   line-height: 1;
+  flex-shrink: 0;
 }
-.readonly-banner-text strong {
-  color: #f7e0a0;
-  font-weight: 600;
-  margin-right: 0.15rem;
+.compact-banner-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact-banner-dismiss {
+  flex-shrink: 0;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 0 0.25rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1;
+  opacity: 0.7;
+}
+.compact-banner-dismiss:hover {
+  opacity: 1;
+}
+.compact-banner-dismiss:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+.compact-banner-readonly {
+  background: #2a2410;
+  border-color: #5a4a1a;
+  color: #f0d08a;
+}
+.compact-banner-vk-live {
+  background: #102a18;
+  border-color: #1a5a30;
+  color: #8af0a8;
 }
 
-/* VIB-174 — live VK co-drive banner. Green accent (distinct from the
- * amber read-only banner) signals "you can write to this session". */
-.vk-live-banner {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  margin: 0.75rem 0 0.25rem;
-  padding: 0.55rem 0.85rem;
-  background: #102a18;
-  border: 1px solid #1a5a30;
-  border-radius: 8px;
-  color: #8af0a8;
-  font-size: 0.86rem;
-}
-.vk-live-banner-icon {
-  font-size: 1.1rem;
-  line-height: 1;
-}
-.vk-live-banner-text strong {
-  color: #a8f7c0;
-  font-weight: 600;
-  margin-right: 0.15rem;
-}
+/* Back-compat selectors — pre-VIB-183 the banners were standalone
+ * components with their own classes (.readonly-banner / .vk-live-banner).
+ * VIB-183 replaces them with .compact-banner variants; the legacy
+ * class rules are removed because nothing references them anymore. */
 
 /* VIB-174 — pending VK approvals list. Renders below the live banner;
  * each card is the user's call-to-action when VK is awaiting permission
@@ -1134,19 +1230,33 @@ body {
   animation-delay: -0.16s;
 }
 
-/* VIB-117 — "Agent is thinking…" indicator rendered between the message
- * list and the composer. Reserved space stays in the DOM (so layout
- * doesn't jump when it appears) but is collapsed to height 0 + zero
- * opacity when hidden. Dots use the same keyframe as the in-button
- * spinner. `prefers-reduced-motion` halts the animation. */
+/* VIB-183 — footer status wrapper sits between MessageList and Composer
+ * and hosts the thinking indicator + collapsed pending banner. The
+ * wrapper itself has zero margin/padding so an empty state takes no
+ * vertical space; the child .thinking-indicator's own
+ * height/opacity transition still drives the show/hide animation. */
+.footer-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.footer-status:empty {
+  display: none;
+}
+
+/* VIB-117 + VIB-183 — "Agent is thinking…" indicator rendered just above
+ * the composer. Reserved space stays in the DOM (so layout doesn't jump
+ * when it appears) but is collapsed to height 0 + zero opacity when
+ * hidden. Dots use the same keyframe as the in-button spinner.
+ * `prefers-reduced-motion` halts the animation. */
 .thinking-indicator {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.35rem 0.4rem;
-  margin-top: 0.4rem;
+  gap: 0.4rem;
+  padding: 0.2rem 0.35rem;
+  margin: 0;
   color: #9aa0a6;
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   font-style: italic;
   height: 0;
   opacity: 0;
@@ -1156,13 +1266,13 @@ body {
     height 120ms ease-out;
   /* VIB-121 — exempt from the global border-box reset: the fixed
    * `height: 1.4rem` in the .visible rule was authored against
-   * content-box, so under border-box the 0.7rem of vertical padding
+   * content-box, so under border-box the 0.45rem of vertical padding
    * would eat the row and clip the "Agent is thinking…" text. Keeping
    * content-box here preserves the pre-VIB-121 visual exactly. */
   box-sizing: content-box;
 }
 .thinking-indicator.visible {
-  height: 1.4rem;
+  height: 1.2rem;
   opacity: 1;
 }
 .thinking-indicator-dots {
@@ -1216,18 +1326,21 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  padding: 0.25rem 0.6rem;
+  padding: 0.2rem 0.45rem;
   background: transparent;
   color: #cfe1ff;
   border: 1px solid #2a3f5a;
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   white-space: nowrap;
-  /* Bumped from the 0.7rem header gap so the toggle reads as a sibling
-   * of the session info, not crammed against it. */
-  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+/* VIB-183 — at narrow widths the toggle's text label collapses, leaving
+ * only the clock glyph. Header line 1 stays ≤ a single row. */
+.session-picker-toggle-label {
+  display: inline;
 }
 .session-picker-toggle:hover {
   background: #1f2a3d;
@@ -1426,13 +1539,24 @@ body {
   .shell {
     padding: 0 0.6rem 0.6rem;
   }
-  .shell-header {
-    /* The session-info wraps below the title with a tighter gap. */
-    gap: 0.25rem 1rem;
+  /* VIB-183 — narrow viewports drop optional text labels in the
+   * always-visible chrome row so line 1 fits inside a single visual
+   * line. The button glyphs (clock / gear / chevron) remain. */
+  .session-picker-toggle-label,
+  .settings-trigger-label {
+    display: none;
   }
-  .shell-session {
-    /* Take the full row below the title so the UUID has room to wrap. */
-    width: 100%;
+  .session-picker-toggle,
+  .settings-trigger {
+    padding: 0.2rem 0.35rem;
+  }
+  .shell-session code {
+    max-width: 7rem;
+  }
+  .shell-title {
+    /* Hide the wordmark below 480px to free space for the badge cluster;
+     * the title is also the document `<h1>` so we keep it in the DOM. */
+    font-size: 0.9rem;
   }
   .cwd-banner-row {
     /* Stack the input above the "Use this cwd" button so the button is
@@ -1459,52 +1583,68 @@ body {
      * keeps the existing 80% cap (set on the base rule below). */
     max-width: 92%;
   }
-  /* VIB-135 — at narrow widths the header wraps the toggle alongside the
-   * session info; pull `margin-inline-start: auto` off so it sits next to
-   * the title row instead of getting pushed past the viewport edge by a
-   * long session UUID below. The drawer takes the full viewport width
-   * (already covered by the base `width: min(360px, 100vw)` clamp; the
-   * 100vw branch wins at 375px). */
-  .session-picker-toggle {
-    margin-inline-start: 0;
-  }
-  .shell-header {
-    /* Two-row header at narrow widths: title + toggle on row 1, session
-     * info on row 2. Without this the toggle wrapped *below* the
-     * session info because `.shell-session` sets `width: 100%` and
-     * grabbed its own row first. */
-    align-items: center;
+}
+/* VIB-183 — sub-480 wordmark drop. Below this width line 1 is the
+ * session id + badges + icon buttons only. */
+@media (max-width: 480px) {
+  .shell-title {
+    display: none;
   }
 }
 
-/* VIB-151 — soft mid-turn interrupt pending banner. Visually distinct
- * from the cwd / runtime banners (amber tint) so the user reads it as
- * "your message is queued, not lost". `pending-banner-empty` keeps a
- * zero-height placeholder so the layout doesn't shift when the queue
- * first fills. */
+/* VIB-151 + VIB-183 — soft mid-turn interrupt pending banner. Collapsed
+ * mode (header only) is the default; the row list is revealed only when
+ * the user taps the header (`pending-banner-expand` testid). Amber tint
+ * matches the pre-VIB-183 banner palette so user mental-model carries
+ * over from the v0.1 "your message is queued" cue. */
 .pending-banner {
-  margin: 0.5rem 0;
-  padding: 0.55rem 0.75rem;
+  padding: 0.3rem 0.55rem;
   background: rgba(255, 196, 87, 0.08);
   border: 1px solid rgba(255, 196, 87, 0.35);
-  border-radius: 8px;
-  font-size: 0.85rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
 }
+/* VIB-183 round 1 review fix: zero-height collapse for the empty
+ * placeholder. The placeholder stays in the DOM so existing E2E specs
+ * can probe `data-pending-count=0` without first asserting visibility,
+ * but it MUST NOT render visually — otherwise the footer carries a
+ * permanent amber bar above the composer when no pending items exist. */
 .pending-banner-empty {
   margin: 0;
   padding: 0;
-  border: none;
+  border: 0;
   background: none;
+}
+.pending-banner-expanded {
+  padding-bottom: 0.5rem;
 }
 .pending-banner-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.4rem;
-  margin-bottom: 0.4rem;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  cursor: pointer;
+  color: #f0c476;
+  font: inherit;
+  font-size: 0.78rem;
+  text-align: start;
+}
+.pending-banner-header:focus-visible {
+  outline: 2px solid #4a6fa8;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .pending-banner-title {
   font-weight: 500;
   color: #f0c476;
+}
+.pending-banner-hint {
+  color: #c89554;
+  font-weight: 400;
+  opacity: 0.85;
 }
 .pending-banner-count {
   color: #9aa0a6;
@@ -1512,7 +1652,7 @@ body {
 }
 .pending-banner-list {
   list-style: none;
-  margin: 0;
+  margin: 0.4rem 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -1990,15 +2130,19 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  padding: 0.25rem 0.6rem;
+  padding: 0.2rem 0.45rem;
   background: transparent;
   color: #cfe1ff;
   border: 1px solid #2a3f5a;
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+.settings-trigger-label {
+  display: inline;
 }
 .settings-trigger:hover {
   background: #1f2a3d;
@@ -2253,6 +2397,35 @@ body[data-density="compact"] .runtime-banner-select {
   /* Track the chat density so the runtime banner reads as part of the
    * same "session config" cluster across modes. */
   font-size: 0.74rem;
+}
+
+/* VIB-183 round 1 review fix — compact-density overrides for the new
+ * chrome surfaces. Without these, opting into compact mode shrinks
+ * only the pre-VIB-183 surfaces, leaving the new header/footer at
+ * normal density and creating a visible mode inconsistency.
+ *
+ * Scope: only surfaces whose default sizing is meaningfully larger
+ * than what compact mode targets. Surfaces already at ~0.78rem
+ * (compact-banner, pending-banner header, footer-status) are left
+ * untouched — shrinking them further would risk clipping under the
+ * existing fixed-height affordances (thinking-indicator) and the
+ * delta would be sub-pixel anyway. */
+body[data-density="compact"] .shell-header {
+  padding: 0.35rem 0 0.25rem;
+}
+body[data-density="compact"] .shell-title {
+  font-size: 0.85rem;
+}
+body[data-density="compact"] .chrome-expand-toggle {
+  width: 1.55rem;
+  height: 1.55rem;
+}
+body[data-density="compact"] .pending-banner {
+  padding: 0.2rem 0.45rem;
+}
+body[data-density="compact"] .shell-chrome-expanded {
+  gap: 0.3rem;
+  padding: 0.35rem 0 0.2rem;
 }
 
 /* ─── VIB-175: sticky header/footer + scroll-to-bottom + shrink-on-blur ── */

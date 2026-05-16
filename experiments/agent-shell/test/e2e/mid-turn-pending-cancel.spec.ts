@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { cleanBackend, isExpected409Noise } from './_helpers';
+import { expect, test } from "@playwright/test";
+import { cleanBackend, expandPending, isExpected409Noise } from "./_helpers";
 
 // VIB-151 — soft mid-turn interrupt: pending → cancel path.
 //
@@ -13,49 +13,52 @@ test.beforeEach(async ({ request, baseURL }) => {
   await cleanBackend(request, baseURL!);
 });
 
-test('mid-turn pending → cancelled before boundary, no delivery, no extra turn', async ({
+test("mid-turn pending → cancelled before boundary, no delivery, no extra turn", async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
-  page.on('console', (m) => {
-    if (m.type() === 'error' && !isExpected409Noise(m)) {
+  page.on("console", (m) => {
+    if (m.type() === "error" && !isExpected409Noise(m)) {
       consoleErrors.push(m.text());
     }
   });
 
-  await page.goto('/');
+  await page.goto("/");
 
-  const sessionCode = page.locator('.shell-session code');
-  await expect(sessionCode).not.toHaveText('(creating…)', { timeout: 10_000 });
+  const sessionCode = page.locator(".shell-session code");
+  await expect(sessionCode).not.toHaveText("(creating…)", { timeout: 10_000 });
 
-  const sendBtn = page.getByTestId('composer-send');
-  const textarea = page.getByRole('textbox');
-  const pendingBanner = page.getByTestId('pending-banner');
-  const userBubbles = page.locator('.bubble.bubble-user');
+  const sendBtn = page.getByTestId("composer-send");
+  const textarea = page.getByRole("textbox");
+  const pendingBanner = page.getByTestId("pending-banner");
+  const userBubbles = page.locator(".bubble.bubble-user");
 
   // ── Turn 1 ───────────────────────────────────────────────────────────
-  await textarea.fill('start turn 1');
+  await textarea.fill("start turn 1");
   await expect(sendBtn).toBeEnabled({ timeout: 5_000 });
   await sendBtn.click();
 
-  const stopBtn = page.getByRole('button', { name: 'Stop' });
+  const stopBtn = page.getByRole("button", { name: "Stop" });
   await expect(stopBtn).toBeVisible({ timeout: 2_000 });
 
   // ── Pending typed mid-turn ──────────────────────────────────────────
-  await textarea.fill('actually never mind');
+  await textarea.fill("actually never mind");
   await sendBtn.click();
-  await expect(pendingBanner).toHaveAttribute('data-pending-count', '1', {
+  await expect(pendingBanner).toHaveAttribute("data-pending-count", "1", {
     timeout: 2_000,
   });
-  const pendingRow = page.getByTestId('pending-row').first();
-  await expect(pendingRow).toContainText('actually never mind');
+  // VIB-183 — banner is collapsed by default; expand so the row's text
+  // + Cancel button become reachable.
+  await expandPending(page);
+  const pendingRow = page.getByTestId("pending-row").first();
+  await expect(pendingRow).toContainText("actually never mind");
 
   // ── Cancel ──────────────────────────────────────────────────────────
   // Click the row's Cancel button → DELETE /pending/:id → MidTurnCanceled
   // event removes the row. Server is authoritative; we wait for the
   // count attribute, not for the click to resolve.
-  await page.getByTestId('pending-cancel').first().click();
-  await expect(pendingBanner).toHaveAttribute('data-pending-count', '0', {
+  await page.getByTestId("pending-cancel").first().click();
+  await expect(pendingBanner).toHaveAttribute("data-pending-count", "0", {
     timeout: 2_000,
   });
 
@@ -76,7 +79,7 @@ test('mid-turn pending → cancelled before boundary, no delivery, no extra turn
   // 200ms fixture pacing budget.
   await page.waitForTimeout(1_000);
   await expect(userBubbles).toHaveCount(1);
-  await expect(pendingBanner).toHaveAttribute('data-pending-count', '0');
+  await expect(pendingBanner).toHaveAttribute("data-pending-count", "0");
 
-  expect(consoleErrors, consoleErrors.join('\n')).toEqual([]);
+  expect(consoleErrors, consoleErrors.join("\n")).toEqual([]);
 });

@@ -8,23 +8,24 @@ import {
   useState,
   type ChangeEventHandler,
   type KeyboardEvent as ReactKeyboardEvent,
-} from 'react';
-import { useSettings } from './runtime/settings.ts';
-import { ComposerPrimitive } from '@assistant-ui/react';
+} from "react";
+import { useSettings } from "./runtime/settings.ts";
+import { ComposerPrimitive } from "@assistant-ui/react";
 import {
   AssistantRuntimeProvider,
   useAgentShellRuntime,
   type VkApprovalRequest,
   type VkApprovalOutcome,
-} from './runtime/useAgentShellRuntime.ts';
-import { VkLiveProvider } from './runtime/vkLiveContext.tsx';
-import { MessageList } from './components/MessageList';
-import { Composer } from './components/Composer';
-import { SessionPicker } from './components/SessionPicker';
-import { SettingsTrigger } from './components/SettingsTrigger';
-import { ContextUsageGauge } from './components/ContextUsageGauge';
-import { ExecutionStatusBadge } from './components/ExecutionStatusBadge';
-import { deriveExecutionStatus } from './components/executionStatus';
+} from "./runtime/useAgentShellRuntime.ts";
+import { VkLiveProvider } from "./runtime/vkLiveContext.tsx";
+import { MessageList } from "./components/MessageList";
+import { Composer } from "./components/Composer";
+import { SessionPicker } from "./components/SessionPicker";
+import { SettingsTrigger } from "./components/SettingsTrigger";
+import { ContextUsageGauge } from "./components/ContextUsageGauge";
+import { ExecutionStatusBadge } from "./components/ExecutionStatusBadge";
+import { deriveExecutionStatus } from "./components/executionStatus";
+import type { ContextUsageInfo } from "./runtime/types.ts";
 
 // VIB-136 — model + reasoning-effort selectors persisted in
 // localStorage. State is `string | undefined`: `undefined` means the
@@ -38,20 +39,32 @@ import { deriveExecutionStatus } from './components/executionStatus';
 // top so the user can also opt back to env after having chosen an
 // override; selecting it clears localStorage and resets state to
 // `undefined`.
-const MODEL_STORAGE_KEY = 'agent-shell-model';
-const EFFORT_STORAGE_KEY = 'agent-shell-effort';
+const MODEL_STORAGE_KEY = "agent-shell-model";
+const EFFORT_STORAGE_KEY = "agent-shell-effort";
+
+// VIB-183 — compact-chrome expand/collapse preference. Defaults to
+// collapsed so the header occupies <= 2 lines on first load (mobile
+// 40-50% viewport regression). The toggle persists per-browser.
+const CHROME_EXPANDED_STORAGE_KEY = "agent-shell-chrome-expanded";
+
+// VIB-183 — per-tab banner dismissals. sessionStorage rather than
+// localStorage because the banners are informational ("you are in
+// read-only / live mode") and must re-appear on reload so the user
+// rediscovers the affordance.
+const READONLY_BANNER_DISMISSED_KEY = "agent-shell-banner-dismissed-readonly";
+const VK_LIVE_BANNER_DISMISSED_KEY = "agent-shell-banner-dismissed-vk-live";
 
 const MODEL_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: 'claude-opus-4-7', label: 'Opus 4.7' },
-  { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
-  { value: 'claude-haiku-4-5-20251001', label: 'Haiku 4.5' },
+  { value: "claude-opus-4-7", label: "Opus 4.7" },
+  { value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+  { value: "claude-haiku-4-5-20251001", label: "Haiku 4.5" },
 ];
 
 const EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: 'off', label: 'Off' },
-  { value: 'low', label: 'Low' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'high', label: 'High' },
+  { value: "off", label: "Off" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
 ];
 
 // Reads a stored override from localStorage, returning `undefined`
@@ -63,7 +76,7 @@ function readStoredOverride(
   key: string,
   allowed: ReadonlyArray<string>,
 ): string | undefined {
-  if (typeof window === 'undefined') return undefined;
+  if (typeof window === "undefined") return undefined;
   try {
     const raw = window.localStorage.getItem(key);
     if (raw && allowed.includes(raw)) return raw;
@@ -71,6 +84,31 @@ function readStoredOverride(
     /* storage disabled — treat as no override */
   }
   return undefined;
+}
+
+function readStoredFlag(key: string, storage: "local" | "session"): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const s = storage === "local" ? window.localStorage : window.sessionStorage;
+    return s.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredFlag(
+  key: string,
+  storage: "local" | "session",
+  value: boolean,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const s = storage === "local" ? window.localStorage : window.sessionStorage;
+    if (value) s.setItem(key, "1");
+    else s.removeItem(key);
+  } catch {
+    /* storage disabled — accept loss across reloads */
+  }
 }
 
 export function App() {
@@ -131,12 +169,39 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     ),
   );
 
+  // VIB-183 — collapsible chrome state. Default: collapsed. Persisted in
+  // localStorage so a user that prefers expanded keeps it across reloads.
+  const [chromeExpanded, setChromeExpandedState] = useState<boolean>(() =>
+    readStoredFlag(CHROME_EXPANDED_STORAGE_KEY, "local"),
+  );
+  const setChromeExpanded = useCallback((next: boolean) => {
+    setChromeExpandedState(next);
+    writeStoredFlag(CHROME_EXPANDED_STORAGE_KEY, "local", next);
+  }, []);
+
+  // VIB-183 — per-tab banner dismissals. sessionStorage so the banners
+  // come back on reload (informational only, not destructive).
+  const [readOnlyBannerDismissed, setReadOnlyBannerDismissedState] = useState(
+    () => readStoredFlag(READONLY_BANNER_DISMISSED_KEY, "session"),
+  );
+  const [vkLiveBannerDismissed, setVkLiveBannerDismissedState] = useState(() =>
+    readStoredFlag(VK_LIVE_BANNER_DISMISSED_KEY, "session"),
+  );
+  const dismissReadOnlyBanner = useCallback(() => {
+    setReadOnlyBannerDismissedState(true);
+    writeStoredFlag(READONLY_BANNER_DISMISSED_KEY, "session", true);
+  }, []);
+  const dismissVkLiveBanner = useCallback(() => {
+    setVkLiveBannerDismissedState(true);
+    writeStoredFlag(VK_LIVE_BANNER_DISMISSED_KEY, "session", true);
+  }, []);
+
   // `next === undefined` is the explicit "Default (env)" choice. It
   // both clears state AND removes the stored value, so a subsequent
   // page reload also lands back on the env default.
   const setModel = useCallback((next: string | undefined) => {
     setModelState(next);
-    if (typeof window === 'undefined') return;
+    if (typeof window === "undefined") return;
     try {
       if (next === undefined) {
         window.localStorage.removeItem(MODEL_STORAGE_KEY);
@@ -149,7 +214,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
   }, []);
   const setEffort = useCallback((next: string | undefined) => {
     setEffortState(next);
-    if (typeof window === 'undefined') return;
+    if (typeof window === "undefined") return;
     try {
       if (next === undefined) {
         window.localStorage.removeItem(EFFORT_STORAGE_KEY);
@@ -193,15 +258,15 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
   const handleNewSession = useCallback(async () => {
     if (sessionId) {
       try {
-        await fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' });
+        await fetch(`/api/sessions/${sessionId}`, { method: "DELETE" });
       } catch {
         /* best-effort; remount proceeds regardless */
       }
     }
-    if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+    if (typeof window !== "undefined" && window.location.pathname !== "/") {
       try {
         const target = `/${window.location.search}${window.location.hash}`;
-        window.history.replaceState(null, '', target);
+        window.history.replaceState(null, "", target);
       } catch {
         /* ignore — best-effort URL cleanup */
       }
@@ -238,7 +303,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
   // poison its context for the next turn. Falls back to console when
   // clipboard write fails (e.g., insecure context, no permission).
   const dumpSession = useCallback(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === "undefined") return;
     const snapshot = {
       session_id: sessionId,
       cwd: activeSessionCwd ?? cwd,
@@ -248,7 +313,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
       contextUsage: state.contextUsage,
     };
     const text = JSON.stringify(snapshot, null, 2);
-    console.log('[agent-shell] session dump:', snapshot);
+    console.log("[agent-shell] session dump:", snapshot);
     if (window.navigator?.clipboard?.writeText) {
       void window.navigator.clipboard.writeText(text).catch(() => {
         /* clipboard write blocked — console log is the fallback record */
@@ -264,96 +329,327 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     effort,
   ]);
 
+  // VIB-183 — when the cwd banner needs the user's attention
+  // (`cwdMissing`), force the chrome open so the input is reachable
+  // without a separate click. Derived rather than syncing via
+  // `useEffect`: the project enforces `react-hooks/set-state-in-effect`
+  // strictly, and the chrome's expanded state has no external
+  // subscriber that would need a discrete write. The user's stored
+  // preference is preserved untouched — once the cwd resolves,
+  // `cwdMissing` flips false and the chrome returns to whatever the
+  // user had stored.
+  const expanded = chromeExpanded || cwdMissing;
+
+  // Conditional banner summary shown on line 2 of the compact chrome
+  // when ReadOnly or VkLive is active AND the user hasn't dismissed it.
+  // Approvals (VkApprovalsList) are NOT dismissible — they are
+  // action-required, not informational.
+  const showReadOnlyBanner = readOnly && !readOnlyBannerDismissed;
+  const showVkLiveBanner = vkLive && !vkLiveBannerDismissed;
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <VkLiveProvider value={{ vkLive, respondToApproval }}>
-      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        <main className="shell">
-          <header className="shell-header">
-            <h1 className="shell-title">agent-shell</h1>
-            <div className="shell-session">
-              session: <code>{sessionId ?? '(creating…)'}</code>
-              <ExecutionStatusBadge
-                status={execStatus}
-                className="shell-exec-badge"
+        <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+          <main className="shell">
+            <ChromeBar
+              sessionId={sessionId}
+              execStatus={execStatus}
+              contextUsage={state.contextUsage}
+              expanded={expanded}
+              canCollapse={!cwdMissing}
+              onToggleExpanded={() => setChromeExpanded(!chromeExpanded)}
+              showReadOnlyBanner={showReadOnlyBanner}
+              showVkLiveBanner={showVkLiveBanner}
+              onDismissReadOnly={dismissReadOnlyBanner}
+              onDismissVkLive={dismissVkLiveBanner}
+            />
+            {expanded && (
+              <div
+                id="shell-chrome-expanded"
+                className="shell-chrome-expanded"
+                data-testid="shell-chrome-expanded"
+              >
+                <VkApprovalsList
+                  approvals={vkPendingApprovals}
+                  onRespond={respondToApproval}
+                />
+                <CwdBanner
+                  cwd={cwd}
+                  activeSessionCwd={activeSessionCwd}
+                  cwdMissing={cwdMissing}
+                  onSubmit={setCwd}
+                  error={sseError}
+                />
+                <RuntimeSelectorBanner
+                  model={model}
+                  effort={effort}
+                  onModelChange={setModel}
+                  onEffortChange={setEffort}
+                />
+              </div>
+            )}
+            {/* VkApprovalsList is action-required so it must remain visible
+              even when the chrome is collapsed. The expanded branch above
+              skips rendering it (de-duped) when expanded === true. */}
+            {!expanded && (
+              <VkApprovalsList
+                approvals={vkPendingApprovals}
+                onRespond={respondToApproval}
+              />
+            )}
+
+            <MessageList />
+            {/* VIB-175 — shell-footer wraps the composer area so it can be
+             * position:sticky on mobile (≤767px) keeping the input always
+             * accessible above the virtual keyboard / bottom of viewport.
+             * VIB-183 — the compact FooterStatus row (thinking + collapsed
+             * pending banner) is also part of the sticky footer cluster. */}
+            <div className="shell-footer">
+              <FooterStatus
+                showThinking={showThinking}
+                pending={state.pendingMessages}
+                onCancelPending={cancelPending}
+              />
+              <Composer
+                isRunning={state.isRunning}
+                sessionReady={!!sessionId}
+                cwdMissing={cwdMissing}
+                error={error}
+                onNewSession={handleNewSession}
+                onSendPending={submitPending}
+                onDumpSession={dumpSession}
+                readOnly={readOnly}
               />
             </div>
-            <ContextUsageGauge
-              info={state.contextUsage}
-              className="shell-context-gauge"
-            />
-            <SessionPicker currentSessionId={sessionId} />
-            <SettingsTrigger />
-          </header>
-          {readOnly && <ReadOnlyBanner />}
-          {vkLive && <VkLiveBanner />}
-          <VkApprovalsList
-            approvals={vkPendingApprovals}
-            onRespond={respondToApproval}
-          />
-          <CwdBanner
-            cwd={cwd}
-            activeSessionCwd={activeSessionCwd}
-            cwdMissing={cwdMissing}
-            onSubmit={setCwd}
-            error={sseError}
-          />
-          <RuntimeSelectorBanner
-            model={model}
-            effort={effort}
-            onModelChange={setModel}
-            onEffortChange={setEffort}
-          />
-
-          <MessageList />
-          {/* VIB-175 — shell-footer wraps the composer area so it can be
-           * position:sticky on mobile (≤767px) keeping the input always
-           * accessible above the virtual keyboard / bottom of viewport. */}
-          <div className="shell-footer">
-            <ThinkingIndicator visible={showThinking} />
-            <PendingBanner
-              pending={state.pendingMessages}
-              onCancel={cancelPending}
-            />
-            <Composer
-              isRunning={state.isRunning}
-              sessionReady={!!sessionId}
-              cwdMissing={cwdMissing}
-              error={error}
-              onNewSession={handleNewSession}
-              onSendPending={submitPending}
-              onDumpSession={dumpSession}
-              readOnly={readOnly}
-            />
-          </div>
-        </main>
-      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+          </main>
+        </ComposerPrimitive.Unstable_TriggerPopoverRoot>
       </VkLiveProvider>
     </AssistantRuntimeProvider>
   );
 }
 
-// VIB-174 — banner shown when the bound session is a VK live co-drive.
-// Distinct from `ReadOnlyBanner` (VIB-159) because live mode keeps the
-// composer enabled — the user can submit a follow-up turn which the
-// agent-shell server proxies to VK's REST. Surfaced inline so the user
-// has a clear "I'm steering a VK session, not a native one" indicator.
-function VkLiveBanner() {
+// VIB-183 — compact sticky chrome bar. Line 1 (always visible): title,
+// exec status badge, context gauge, expand toggle, Sessions, Settings.
+// Line 2 (conditional): one-line ReadOnly / VkLive summary with dismiss
+// affordance.
+//
+// The `.shell-session` element (which existing E2E specs treat as the
+// session-ready probe via `.shell-session code`) is preserved INSIDE
+// line 1 in a visually compact form. The session UUID truncates at the
+// inline boundary so it doesn't push the row past two lines on mobile;
+// the full id is available as the element's `title` for tooltip access.
+//
+// `aria-expanded` on the toggle is the load-bearing a11y attribute; the
+// `data-testid="chrome-expand-toggle"` is the E2E hook for "expand chrome
+// before interacting with the cwd/runtime banners".
+function ChromeBar({
+  sessionId,
+  execStatus,
+  contextUsage,
+  expanded,
+  canCollapse,
+  onToggleExpanded,
+  showReadOnlyBanner,
+  showVkLiveBanner,
+  onDismissReadOnly,
+  onDismissVkLive,
+}: {
+  sessionId: string | undefined;
+  execStatus: ReturnType<typeof deriveExecutionStatus>;
+  contextUsage: ContextUsageInfo | undefined;
+  expanded: boolean;
+  canCollapse: boolean;
+  onToggleExpanded: () => void;
+  showReadOnlyBanner: boolean;
+  showVkLiveBanner: boolean;
+  onDismissReadOnly: () => void;
+  onDismissVkLive: () => void;
+}) {
+  const showSecondLine = showReadOnlyBanner || showVkLiveBanner;
+  return (
+    <header
+      className={`shell-header${expanded ? " is-expanded" : ""}`}
+      data-testid="shell-header"
+      data-expanded={expanded ? "true" : "false"}
+    >
+      <div className="shell-header-row" data-testid="shell-header-row">
+        <h1 className="shell-title">agent-shell</h1>
+        <span className="shell-session" data-testid="shell-session">
+          <span className="shell-session-label" aria-hidden="true">
+            session:{" "}
+          </span>
+          <code title={sessionId ?? "(creating…)"}>
+            {sessionId ?? "(creating…)"}
+          </code>
+        </span>
+        <ExecutionStatusBadge
+          status={execStatus}
+          className="shell-exec-badge"
+        />
+        <ContextUsageGauge
+          info={contextUsage}
+          className="shell-context-gauge"
+        />
+        <button
+          type="button"
+          className="chrome-expand-toggle"
+          onClick={() => {
+            // VIB-183 round 1 review fix — when forced-open
+            // (`canCollapse` is false because `cwdMissing` is true) the
+            // toggle is a no-op. Pre-fix the onClick still ran and
+            // flipped the persisted `chromeExpanded` preference in
+            // localStorage; the UI stayed open (derived
+            // `expanded = chromeExpanded || cwdMissing` masked it),
+            // but the now-flipped preference applied silently once
+            // `cwdMissing` cleared. Hard-guard the handler so the
+            // locked-open state can't rewrite the user's preference.
+            if (!canCollapse && expanded) return;
+            onToggleExpanded();
+          }}
+          aria-expanded={expanded}
+          aria-controls="shell-chrome-expanded"
+          aria-label={expanded ? "Collapse chrome" : "Expand chrome"}
+          title={
+            expanded ? "Collapse session details" : "Expand session details"
+          }
+          data-testid="chrome-expand-toggle"
+          // When `canCollapse` is false the chrome is forced-open (e.g.
+          // cwd missing); disable the collapse-direction click rather
+          // than hiding the affordance so the user understands the
+          // toggle is intentionally locked open. The onClick handler
+          // above also no-ops in this state (defense in depth).
+          aria-disabled={!canCollapse && expanded ? "true" : undefined}
+        >
+          <span className="chrome-expand-toggle-glyph" aria-hidden="true">
+            {expanded ? "⌃" : "⌄"}
+          </span>
+        </button>
+        <SessionPicker currentSessionId={sessionId} />
+        <SettingsTrigger />
+      </div>
+      {showSecondLine && (
+        <div
+          className="shell-header-banners"
+          data-testid="shell-header-banners"
+        >
+          {showReadOnlyBanner && (
+            <CompactBanner
+              testId="readonly-banner"
+              variant="readonly"
+              icon="📁"
+              label="Read-only VK replay"
+              onDismiss={onDismissReadOnly}
+            />
+          )}
+          {showVkLiveBanner && (
+            <CompactBanner
+              testId="vk-live-banner"
+              variant="vk-live"
+              icon="🔗"
+              label="Live VK session"
+              onDismiss={onDismissVkLive}
+            />
+          )}
+        </div>
+      )}
+    </header>
+  );
+}
+
+// VIB-183 — one-row banner summary. Used by both ReadOnly + VkLive modes
+// in the compact chrome. The dismiss button writes to sessionStorage so
+// the banner stays gone for this tab only and re-appears on reload.
+function CompactBanner({
+  testId,
+  variant,
+  icon,
+  label,
+  onDismiss,
+}: {
+  testId: string;
+  variant: "readonly" | "vk-live";
+  icon: string;
+  label: string;
+  onDismiss: () => void;
+}) {
   return (
     <div
-      className="vk-live-banner"
-      data-testid="vk-live-banner"
+      className={`compact-banner compact-banner-${variant}`}
+      data-testid={testId}
       role="status"
       aria-live="polite"
     >
-      <span className="vk-live-banner-icon" aria-hidden="true">
-        🔗
+      <span className="compact-banner-icon" aria-hidden="true">
+        {icon}
       </span>
-      <span className="vk-live-banner-text">
-        <strong>Live VK session</strong>
-        {' — '}consuming VK&apos;s execution stream. Follow-up turns route
-        through VK.
-      </span>
+      <span className="compact-banner-label">{label}</span>
+      <button
+        type="button"
+        className="compact-banner-dismiss"
+        onClick={onDismiss}
+        aria-label={`Dismiss ${label} banner`}
+        title="Dismiss"
+        data-testid={`${testId}-dismiss`}
+      >
+        ✕
+      </button>
+    </div>
+  );
+}
+
+// VIB-183 — compact footer status row that sits ABOVE the composer. Two
+// branches:
+//
+//   1. `showThinking && pending.length === 0` → "⏳ Thinking…" indicator
+//      (preserves the `thinking-indicator` testid + `data-visible` semantics
+//      relied on by existing E2E specs).
+//
+//   2. `pending.length > 0` → "N pending — tap to expand" with the full
+//      PendingBanner revealed below when the user taps. The bottom-up
+//      reveal keeps the composer in view while showing the queued rows.
+//      Each row's Cancel button still triggers `onCancelPending(id)`; the
+//      `pending-banner` / `pending-row` / `pending-cancel` testids are
+//      preserved so existing specs only need to call `expandPending()`
+//      before asserting on row contents.
+//
+//   3. Neither → an aria-hidden zero-height placeholder so layout doesn't
+//      shift when the indicator first appears (matches the pre-VIB-183
+//      ThinkingIndicator behavior).
+function FooterStatus({
+  showThinking,
+  pending,
+  onCancelPending,
+}: {
+  showThinking: boolean;
+  pending: readonly { id: string; text: string; ts: number }[];
+  onCancelPending: (pendingId: string) => void | Promise<void>;
+}) {
+  const hasPending = pending.length > 0;
+  // VIB-183 round 1 review fix — key-remount the PendingBanner across
+  // empty ↔ non-empty transitions so its internal `expanded` state
+  // resets to collapsed at every new burst. The key flips from "empty"
+  // → "burst" when the queue fills (remount → default collapsed) and
+  // from "burst" → "empty" when it drains; mid-burst row add/cancel
+  // doesn't flip the key, so user-driven expanded state is preserved
+  // within a burst.
+  const burstKey = hasPending ? "burst" : "empty";
+  return (
+    <div className="footer-status" data-testid="footer-status">
+      {/* Thinking indicator — always rendered so the existing
+          `getByTestId('thinking-indicator')` + `data-visible` probe in
+          activity-indicator.spec.ts continues to work. The visual
+          height collapses to zero when not visible. */}
+      <ThinkingIndicator visible={showThinking && !hasPending} />
+      {/* PendingBanner — kept in DOM with a zero-height empty mode so
+          existing specs that probe `data-pending-count` (and treat the
+          banner as always-present) keep working. The collapsed→expanded
+          interaction inside the banner is independent of this. */}
+      <PendingBanner
+        key={burstKey}
+        pending={pending}
+        onCancel={onCancelPending}
+      />
     </div>
   );
 }
@@ -391,16 +687,18 @@ function VkApprovalsList({
         >
           <div className="vk-approval-card-header">
             <span className="vk-approval-card-tool">{a.tool_name}</span>
-            <span className="vk-approval-card-meta">
-              awaiting approval
-            </span>
+            <span className="vk-approval-card-meta">awaiting approval</span>
           </div>
           <div className="vk-approval-card-actions">
             <button
               type="button"
               className="vk-approval-btn vk-approval-btn-approve"
               onClick={() =>
-                void onRespond(a.id, { status: 'approved' }, a.execution_process_id)
+                void onRespond(
+                  a.id,
+                  { status: "approved" },
+                  a.execution_process_id,
+                )
               }
               data-testid="vk-approval-approve"
             >
@@ -412,7 +710,7 @@ function VkApprovalsList({
               onClick={() =>
                 void onRespond(
                   a.id,
-                  { status: 'denied' },
+                  { status: "denied" },
                   a.execution_process_id,
                 )
               }
@@ -427,45 +725,19 @@ function VkApprovalsList({
   );
 }
 
-// VIB-159 — read-only history banner. Rendered above the cwd banner when
-// the bound session resolved with `source: 'vk'`. The composer also
-// renders disabled in this mode (`readOnly` is forwarded). Pure-CSS
-// styling lives alongside the existing banner classes; we lean on the
-// generic `cwd-banner` selector for layout parity.
-function ReadOnlyBanner() {
-  return (
-    <div
-      className="readonly-banner"
-      data-testid="readonly-banner"
-      role="status"
-      aria-live="polite"
-    >
-      <span className="readonly-banner-icon" aria-hidden="true">
-        📁
-      </span>
-      <span className="readonly-banner-text">
-        <strong>Read-only VK session</strong>
-        {' — '}replay only. New messages are disabled because this session
-        was imported from a Vibe Kanban install.
-      </span>
-    </div>
-  );
-}
-
-// VIB-151 — soft mid-turn interrupt pending banner. Renders between the
-// thinking indicator and the composer. One row per buffered message
-// (FIFO from `state.pendingMessages`); each row carries the message
-// preview and a Cancel button that DELETE-s the entry from the server
-// queue. The server is the source of truth — the row disappears when
-// `MidTurnCanceled` (cancel path) or `MidTurnDelivered` (boundary drain
-// path) lands on SSE; we do NOT optimistically remove client-side. Empty
-// pending → renders nothing (zero-height) so the layout doesn't shift
-// for normal idle/running flows.
+// VIB-151 + VIB-183 — mid-turn pending banner. Pre-VIB-183 this rendered
+// the full row list whenever pending was non-empty, eating composer
+// real-estate. Post-VIB-183 it ships a collapsed header showing the
+// count + a tap-to-expand affordance; the row list (one row per
+// buffered message with a per-row Cancel button) is revealed on tap.
 //
 // Heading text: "Pending — will deliver at next turn boundary" — matches
 // the C3 §3 Model B contract surfaced to the user. The hint reminds them
-// that drain happens at turn end (not tool-call boundary; that's VIB-48
-// v0.2).
+// that drain happens at turn end.
+//
+// The `pending-banner` / `pending-row` / `pending-cancel` testids are
+// preserved so existing E2E specs only need to call the new
+// `pending-banner-expand` toggle before asserting on row contents.
 function PendingBanner({
   pending,
   onCancel,
@@ -473,52 +745,77 @@ function PendingBanner({
   pending: readonly { id: string; text: string; ts: number }[];
   onCancel: (pendingId: string) => void | Promise<void>;
 }) {
+  // VIB-183 round 1 review fix — `expanded` lives INSIDE PendingBanner
+  // (not in FooterStatus) so a `key` change at the call site naturally
+  // resets it to `false` between bursts. Pre-fix the state was lifted
+  // to FooterStatus and survived queue drains: if the user expanded
+  // burst 1, then it drained, the next burst opened expanded immediately
+  // — violating the "collapsed by default" contract.
+  const [expanded, setExpanded] = useState(false);
+  // VIB-183 — when the queue is empty the banner renders an aria-hidden
+  // zero-height placeholder. Keeping it in the DOM lets existing E2E
+  // specs probe `data-pending-count` without first having to assert
+  // banner visibility. When the queue fills, the header surfaces and
+  // the user can tap to reveal the row list.
   if (pending.length === 0) {
     return (
       <div
         className="pending-banner pending-banner-empty"
         data-testid="pending-banner"
         data-pending-count="0"
+        data-expanded="false"
         aria-hidden="true"
       />
     );
   }
   return (
     <div
-      className="pending-banner"
+      className={`pending-banner${expanded ? " pending-banner-expanded" : ""}`}
       data-testid="pending-banner"
       data-pending-count={pending.length}
+      data-expanded={expanded ? "true" : "false"}
       role="status"
       aria-live="polite"
     >
-      <div className="pending-banner-header">
+      <button
+        type="button"
+        className="pending-banner-header"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        aria-controls="pending-banner-list"
+        data-testid="pending-banner-expand"
+      >
         <span className="pending-banner-title">
-          Pending — will deliver at next turn boundary
+          {pending.length} pending{" "}
+          <span className="pending-banner-hint">
+            — {expanded ? "tap to collapse" : "tap to expand"}
+          </span>
         </span>
-        <span className="pending-banner-count">({pending.length})</span>
-      </div>
-      <ul className="pending-banner-list">
-        {pending.map((p) => (
-          <li
-            key={p.id}
-            className="pending-banner-row"
-            data-testid="pending-row"
-            data-pending-id={p.id}
-          >
-            <span className="pending-banner-text">{p.text}</span>
-            <button
-              type="button"
-              className="pending-banner-cancel"
-              onClick={() => void onCancel(p.id)}
-              data-testid="pending-cancel"
-              aria-label="Cancel pending message"
-              title="Remove from queue (no message will be delivered)"
+      </button>
+      {expanded && (
+        <ul id="pending-banner-list" className="pending-banner-list">
+          {pending.map((p) => (
+            <li
+              key={p.id}
+              className="pending-banner-row"
+              data-testid="pending-row"
+              data-pending-id={p.id}
             >
-              Cancel
-            </button>
-          </li>
-        ))}
-      </ul>
+              <span className="pending-banner-text">{p.text}</span>
+              <button
+                type="button"
+                className="pending-banner-cancel"
+                onClick={() => void onCancel(p.id)}
+                data-testid="pending-cancel"
+                aria-label="Cancel pending message"
+                title="Remove from queue (no message will be delivered)"
+              >
+                Cancel
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -531,7 +828,7 @@ function PendingBanner({
 function ThinkingIndicator({ visible }: { visible: boolean }) {
   return (
     <div
-      className={`thinking-indicator${visible ? ' visible' : ''}`}
+      className={`thinking-indicator${visible ? " visible" : ""}`}
       data-testid="thinking-indicator"
       data-visible={visible}
       aria-live="polite"
@@ -595,7 +892,7 @@ function CwdBanner({
   const editing = cwdMissing || userOpenedEdit;
   // Pre-fill the input with the current value when entering edit mode so
   // "Change" is a tweak, not a fresh start.
-  const [value, setValue] = useState(cwd ?? '');
+  const [value, setValue] = useState(cwd ?? "");
 
   const submit = () => {
     const trimmed = value.trim();
@@ -618,7 +915,7 @@ function CwdBanner({
     }
   };
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+    if (e.key === "Enter") {
       e.preventDefault();
       submit();
     }
@@ -651,10 +948,7 @@ function CwdBanner({
         data-mode="compact"
       >
         <span className="cwd-banner-label">cwd:</span>
-        <code
-          className="cwd-banner-value"
-          data-testid="cwd-banner-current"
-        >
+        <code className="cwd-banner-value" data-testid="cwd-banner-current">
           {displayCwd}
         </code>
         <button
@@ -673,12 +967,9 @@ function CwdBanner({
           Change
         </button>
         {pendingCwd && (
-          <span
-            className="cwd-banner-pending"
-            data-testid="cwd-banner-pending"
-          >
-            next: <code>{pendingCwd}</code> — click{' '}
-            <strong>New session</strong> to apply
+          <span className="cwd-banner-pending" data-testid="cwd-banner-pending">
+            next: <code>{pendingCwd}</code> — click <strong>New session</strong>{" "}
+            to apply
           </span>
         )}
       </div>
@@ -689,15 +980,11 @@ function CwdBanner({
   // and "user clicked Change" (cwd set, editing toggled true) cases.
   const canCancel = !cwdMissing && !!cwd;
   return (
-    <div
-      className="cwd-banner"
-      data-testid="cwd-banner"
-      data-mode="edit"
-    >
+    <div className="cwd-banner" data-testid="cwd-banner" data-mode="edit">
       <p className="cwd-banner-prompt">
         {cwdMissing
-          ? 'Set a working directory to start a session:'
-          : 'Change the working directory:'}
+          ? "Set a working directory to start a session:"
+          : "Change the working directory:"}
       </p>
       <div className="cwd-banner-row">
         <input
@@ -719,7 +1006,7 @@ function CwdBanner({
           onClick={submit}
           disabled={!value.trim()}
         >
-          {cwdMissing ? 'Use this cwd' : 'Save'}
+          {cwdMissing ? "Use this cwd" : "Save"}
         </button>
         {canCancel && (
           <button
@@ -739,14 +1026,13 @@ function CwdBanner({
       <p className="cwd-banner-hint">
         {cwdMissing ? (
           <>
-            Or pass <code>?cwd=/absolute/path</code> in the URL, or set{' '}
-            <code>VITE_AGENT_SHELL_CWD</code> before <code>bun run dev</code>
-            . The value is saved in <code>localStorage</code> for next
-            time.
+            Or pass <code>?cwd=/absolute/path</code> in the URL, or set{" "}
+            <code>VITE_AGENT_SHELL_CWD</code> before <code>bun run dev</code>.
+            The value is saved in <code>localStorage</code> for next time.
           </>
         ) : (
           <>
-            Saved values apply on the next session. Click{' '}
+            Saved values apply on the next session. Click{" "}
             <strong>New session</strong> below to use the updated cwd.
           </>
         )}
@@ -767,7 +1053,7 @@ function CwdBanner({
 // `<select>` carries `''` (empty string) as the sentinel for the
 // "Default (env)" option; the change handler maps `''` → `undefined`
 // so untouched (or explicitly-default) sessions don't override env.
-const DEFAULT_OPTION_VALUE = '';
+const DEFAULT_OPTION_VALUE = "";
 
 function RuntimeSelectorBanner({
   model,
@@ -780,17 +1066,16 @@ function RuntimeSelectorBanner({
   onModelChange: (v: string | undefined) => void;
   onEffortChange: (v: string | undefined) => void;
 }) {
-  const handleChange = (
-    cb: (v: string | undefined) => void,
-  ): ChangeEventHandler<HTMLSelectElement> => (e) => {
-    const v = e.target.value;
-    cb(v === DEFAULT_OPTION_VALUE ? undefined : v);
-  };
+  const handleChange =
+    (
+      cb: (v: string | undefined) => void,
+    ): ChangeEventHandler<HTMLSelectElement> =>
+    (e) => {
+      const v = e.target.value;
+      cb(v === DEFAULT_OPTION_VALUE ? undefined : v);
+    };
   return (
-    <div
-      className="runtime-banner"
-      data-testid="runtime-banner"
-    >
+    <div className="runtime-banner" data-testid="runtime-banner">
       <label className="runtime-banner-field">
         <span className="runtime-banner-label">model</span>
         <select

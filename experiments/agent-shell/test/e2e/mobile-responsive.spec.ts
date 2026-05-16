@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { cleanBackend, isExpected409Noise } from "./_helpers";
+import { cleanBackend, expandChrome, isExpected409Noise } from "./_helpers";
 
 // VIB-121 — narrow-viewport smoke. Two scenarios at iPhone-SE size
 // (375×667), one for the cwd-banner mode and one for an in-flight turn
@@ -119,6 +119,10 @@ test("mobile: cwd banner + composer + header fit a 375px viewport", async ({
   // with a 400 cwd_not_found. The hook then clears resolvedCwd and the
   // banner derives `cwdMissing` true → edit mode; we verify the responsive
   // layout (banner row stacks, header wraps, no horizontal page scroll).
+  //
+  // VIB-183 — `cwdMissing` forces the chrome to expand even when the
+  // user's stored preference is collapsed, so the banner is reachable
+  // without calling expandChrome explicitly.
   await page.goto("/?cwd=/__vib121_no_such_path__");
 
   const banner = page.getByTestId("cwd-banner");
@@ -139,13 +143,16 @@ test("mobile: compact-mode cwd banner is visible at 375px", async ({
   // `VITE_AGENT_SHELL_CWD=/tmp` resolved at mount, the banner must
   // render in compact mode (current cwd + Change button) and stay
   // visible at iPhone-SE width without forcing horizontal page scroll.
-  // Pre-fix the banner only rendered when `cwdMissing` was true, so
-  // this scenario produced an invisible-banner UX (the bug surfaced
-  // in VIB-126 manual testing).
+  //
+  // VIB-183 — the banner now lives behind the collapsible chrome.
+  // Open it before asserting visibility; the no-horizontal-scroll
+  // budget still applies to the expanded layout.
   await page.goto("/");
 
   const sessionCode = page.locator(".shell-session code");
   await expect(sessionCode).not.toHaveText("(creating…)", { timeout: 10_000 });
+
+  await expandChrome(page);
 
   const banner = page.getByTestId("cwd-banner");
   await expect(banner).toBeVisible();

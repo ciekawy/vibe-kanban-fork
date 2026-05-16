@@ -171,7 +171,7 @@ export function buildRoutes(): Hono {
     // because no colliding VK row is ever exposed.
     if (env.vkSessionDir) {
       const nativeIds = new Set(summaries.map((s) => s.id));
-      const vk = await listVkSessions(env.vkSessionDir);
+      const vk = await listVkSessions(env.vkSessionDir, env.vkDbPath);
       for (const v of vk) {
         if (nativeIds.has(v.id)) continue;
         summaries.push(v);
@@ -223,10 +223,14 @@ export function buildRoutes(): Hono {
     // under `env.vkSessionDir`, not `env.sessionDir`. Mirror the row shape
     // produced by `listVkSessions` (read-only, `source: 'vk'`).
     if (env.vkSessionDir) {
-      const vk = await getVkSession(env.vkSessionDir, id);
+      const vk = await getVkSession(env.vkSessionDir, id, env.vkDbPath);
       if (vk) {
         return c.json({
           session_id: vk.id,
+          // VIB-185 — surface resolved title so the picker and any
+          // header chrome that fetches `/api/sessions/:id` (rename
+          // dialog, breadcrumb, etc.) see the same label as the list.
+          name: vk.name,
           cwd: vk.cwd,
           status: vk.status,
           source: vk.source,

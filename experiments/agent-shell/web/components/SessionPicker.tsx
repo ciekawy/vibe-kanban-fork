@@ -338,7 +338,13 @@ function SessionPickerRow({
         {/* VIB-149 — if the session has been renamed, show the name as
             the primary label and the cwd as a secondary line; otherwise
             the cwd takes the primary slot to preserve the pre-VIB-149
-            layout for unrenamed sessions. */}
+            layout for unrenamed sessions.
+            VIB-185 — VK rows now always carry a resolved title in
+            `name` (from SQLite / JSONL / id-prefix cascade), so the
+            renamed-or-not split collapses for VK: render `name` as
+            primary and "VK · <cwd>" (or just "VK") as the secondary
+            badge. The cwd for VK rows is the worktree slug from
+            `sessions.agent_working_dir`, not an absolute path. */}
         {session.name ? (
           <span className="session-picker-item-primary">
             <span
@@ -349,9 +355,13 @@ function SessionPickerRow({
             </span>
             <span
               className="session-picker-item-cwd-secondary"
-              title={session.cwd}
+              title={session.cwd || undefined}
             >
-              {session.cwd}
+              {session.source === 'vk'
+                ? session.cwd
+                  ? `VK · ${session.cwd}`
+                  : 'VK'
+                : session.cwd}
             </span>
           </span>
         ) : (

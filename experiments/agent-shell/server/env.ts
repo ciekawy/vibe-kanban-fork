@@ -32,6 +32,24 @@ export const env = {
     if (raw === undefined || raw === '') return undefined;
     return raw;
   },
+  // VIB-185 — optional path to VK's SQLite database
+  // (`<vk root>/db.v2.sqlite`). When set, the session picker resolves
+  // real titles from `sessions.name → workspaces.name → tasks.title →
+  // coding_agent_turns.prompt` instead of the `(vk session)` placeholder.
+  // When unset and `vkSessionDir` IS set, the resolver infers the path
+  // from `vkSessionDir`'s parent (the default `~/.local/share/vibe-kanban/`
+  // layout). Set explicitly to point at a non-default install or to ''
+  // to disable DB-backed title resolution.
+  get vkDbPath(): string | undefined {
+    const raw = process.env.AGENT_SHELL_VK_DB_PATH;
+    if (raw === undefined) {
+      const dir = process.env.AGENT_SHELL_VK_SESSION_DIR;
+      if (!dir) return undefined;
+      return resolve(dir, '..', 'db.v2.sqlite');
+    }
+    if (raw === '') return undefined;
+    return raw;
+  },
   // VIB-174 — VK live co-drive. Base URL of the VK HTTP/WS API
   // (typically `http://localhost:3000`). When set together with
   // `vkLiveEnabled`, agent-shell can bind to a live VK session via

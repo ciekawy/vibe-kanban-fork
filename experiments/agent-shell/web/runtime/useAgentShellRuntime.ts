@@ -37,7 +37,7 @@ import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
   type ThreadMessageLike,
-} from '@assistant-ui/react';
+} from "@assistant-ui/react";
 import {
   useCallback,
   useEffect,
@@ -45,15 +45,16 @@ import {
   useReducer,
   useRef,
   useState,
-} from 'react';
-import { applyAgUiEvent, initialState } from './reducer.ts';
-import { groupAssistantParts } from './groupParts.ts';
+} from "react";
+import { applyAgUiEvent, initialState } from "./reducer.ts";
+import { groupAssistantParts } from "./groupParts.ts";
+import { mergeAssistantToolBursts } from "./mergeToolBursts.ts";
 import type {
   AgUiEvent,
   AgUiEventType,
   RuntimeState,
   ThreadMessage,
-} from './types.ts';
+} from "./types.ts";
 
 // Re-export for the App so `<AssistantRuntimeProvider>` consumers don't
 // need to import from `@assistant-ui/react` directly.
@@ -179,11 +180,11 @@ export interface VkApprovalRequest {
 }
 
 export type VkApprovalOutcome =
-  | { status: 'approved' }
-  | { status: 'denied'; reason?: string }
-  | { status: 'answered'; answers: { question: string; answer: string[] }[] };
+  | { status: "approved" }
+  | { status: "denied"; reason?: string }
+  | { status: "answered"; answers: { question: string; answer: string[] }[] };
 
-const CWD_STORAGE_KEY = 'agent-shell.cwd';
+const CWD_STORAGE_KEY = "agent-shell.cwd";
 
 // VIB-118 — match a UUID in `/sessions/<uuid>` (with or without a trailing
 // slash). Anything else (numeric, malformed, deeper path) is treated as a
@@ -194,7 +195,7 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readInitialSessionIdFromUrl(): string | undefined {
-  if (typeof window === 'undefined') return undefined;
+  if (typeof window === "undefined") return undefined;
   const m = SESSION_PATH_RE.exec(window.location.pathname);
   return m ? m[1] : undefined;
 }
@@ -205,9 +206,9 @@ function readInitialSessionIdFromUrl(): string | undefined {
 // is a VK uuid (lowercase RFC 4122) — we validate at parse time so a
 // malformed query param falls back to the normal create-session flow.
 function readVkSessionIdFromUrl(): string | undefined {
-  if (typeof window === 'undefined') return undefined;
+  if (typeof window === "undefined") return undefined;
   try {
-    const v = new URL(window.location.href).searchParams.get('vk-session');
+    const v = new URL(window.location.href).searchParams.get("vk-session");
     if (v && UUID_RE.test(v)) return v.toLowerCase();
   } catch {
     /* malformed URL — fall through */
@@ -220,7 +221,7 @@ function readVkSessionIdFromUrl(): string | undefined {
 // `/` (no-session landing) or another `/sessions/<id>` (after a restore +
 // "New session"); in both cases overwriting is the right behavior.
 function setSessionUrlPath(id: string): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === "undefined") return;
   const targetPath = `/sessions/${id}`;
   if (window.location.pathname === targetPath) return;
   // Round-1 review fix: preserve `?cwd=...` and the hash across the path
@@ -229,20 +230,20 @@ function setSessionUrlPath(id: string): void {
   // "New session" remounted the hook (cwd resolution chain breaks).
   const target = `${targetPath}${window.location.search}${window.location.hash}`;
   try {
-    window.history.replaceState(null, '', target);
+    window.history.replaceState(null, "", target);
   } catch {
     /* ignore — restoring/updating the URL is best-effort */
   }
 }
 
 function clearSessionUrlPath(): void {
-  if (typeof window === 'undefined') return;
-  if (window.location.pathname === '/') return;
+  if (typeof window === "undefined") return;
+  if (window.location.pathname === "/") return;
   // Preserve the query string + hash so `?cwd=...` survives a stale-id
   // bounce (the cwd resolution chain can still pick it up post-fallback).
   const target = `/${window.location.search}${window.location.hash}`;
   try {
-    window.history.replaceState(null, '', target);
+    window.history.replaceState(null, "", target);
   } catch {
     /* ignore */
   }
@@ -252,9 +253,9 @@ function clearSessionUrlPath(): void {
 // Splitting URL/localStorage/env into separate try blocks keeps a single
 // throwing source (e.g. localStorage disabled) from masking the others.
 function readInitialCwd(): string | undefined {
-  if (typeof window !== 'undefined') {
+  if (typeof window !== "undefined") {
     try {
-      const url = new URL(window.location.href).searchParams.get('cwd');
+      const url = new URL(window.location.href).searchParams.get("cwd");
       if (url && url.trim()) return url.trim();
     } catch {
       /* malformed URL — fall through */
@@ -278,8 +279,8 @@ export function useAgentShellRuntime(
   // Lazy init from URL → localStorage → env (see readInitialCwd). Holds the
   // *resolved* cwd; updated by `setCwd` (in-banner input) or cleared on a
   // server 400 so the banner reappears with an actionable error.
-  const [resolvedCwd, setResolvedCwd] = useState<string | undefined>(
-    () => readInitialCwd(),
+  const [resolvedCwd, setResolvedCwd] = useState<string | undefined>(() =>
+    readInitialCwd(),
   );
   // `opts.cwd` (caller prop) always wins over the resolved value.
   const cwd = opts.cwd ?? resolvedCwd;
@@ -287,7 +288,7 @@ export function useAgentShellRuntime(
   const setCwd = useCallback((next: string) => {
     const trimmed = next.trim();
     if (!trimmed) return;
-    if (typeof window !== 'undefined') {
+    if (typeof window !== "undefined") {
       try {
         window.localStorage.setItem(CWD_STORAGE_KEY, trimmed);
       } catch {
@@ -319,7 +320,9 @@ export function useAgentShellRuntime(
   // wins, else the one we created/restored. This avoids a redundant
   // setState-from-prop pattern that the React-hooks lint rule (correctly)
   // flags.
-  const [createdSessionId, setCreatedSessionId] = useState<string | undefined>();
+  const [createdSessionId, setCreatedSessionId] = useState<
+    string | undefined
+  >();
   const sessionId = propSessionId ?? createdSessionId;
   const [sseError, setSseError] = useState<string | undefined>();
   // VIB-131 — the cwd that the active session was actually created or
@@ -328,7 +331,9 @@ export function useAgentShellRuntime(
   // Distinct from `resolvedCwd` so the banner can render the truth in
   // compact mode and surface "saved but not yet applied" via a pending
   // hint when the two diverge.
-  const [activeSessionCwd, setActiveSessionCwd] = useState<string | undefined>();
+  const [activeSessionCwd, setActiveSessionCwd] = useState<
+    string | undefined
+  >();
   // VIB-159 — captured from the GET-restore probe's `source` field.
   // `'vk'` means the bound session is a Vibe Kanban import (read-only:
   // POST /messages 403s). Composer disables Send and the App shows a
@@ -367,14 +372,14 @@ export function useAgentShellRuntime(
   // provided `propSessionId`) into `'done'` so the restore-effect doesn't
   // need to call `setState` synchronously in its body — that pattern is
   // flagged by `react-hooks/set-state-in-effect`.
-  type RestorePhase = 'restoring' | 'done';
+  type RestorePhase = "restoring" | "done";
   const [restorePhase, setRestorePhase] = useState<RestorePhase>(() => {
-    if (opts.sessionId) return 'done';
+    if (opts.sessionId) return "done";
     const id =
       opts.initialSessionId ??
       readVkSessionIdFromUrl() ??
       readInitialSessionIdFromUrl();
-    return id ? 'restoring' : 'done';
+    return id ? "restoring" : "done";
   });
 
   // `cwd` is only required when we need to create a session ourselves.
@@ -382,10 +387,7 @@ export function useAgentShellRuntime(
   // gate on `restorePhase === 'done'` so the banner doesn't flash for the
   // brief window between mount and restore-probe completion.
   const cwdMissing =
-    !propSessionId &&
-    !createdSessionId &&
-    restorePhase === 'done' &&
-    !cwd;
+    !propSessionId && !createdSessionId && restorePhase === "done" && !cwd;
 
   // ─── Step 0 (VIB-118): restore on mount when URL carries a session id.
   // GET wins over POST: if the server still has the session we attach
@@ -393,7 +395,7 @@ export function useAgentShellRuntime(
   // normal cwd-resolution → POST path. Caller-supplied `propSessionId`
   // skips this entirely (the caller already authoritatively knows).
   useEffect(() => {
-    if (restorePhase !== 'restoring') return;
+    if (restorePhase !== "restoring") return;
     // The lazy-init for `restorePhase` already short-circuits these to
     // `'done'`; the guards here are belt-and-braces in case a future
     // change wires `restorePhase` to flip back to `'restoring'`.
@@ -420,7 +422,7 @@ export function useAgentShellRuntime(
           const body = (await res.json().catch(() => undefined)) as
             | { cwd?: string; source?: string; vk_live_available?: boolean }
             | undefined;
-          if (typeof body?.cwd === 'string' && body.cwd) {
+          if (typeof body?.cwd === "string" && body.cwd) {
             setActiveSessionCwd(body.cwd);
           }
           // VIB-159 — surface `source: 'vk'` so the composer + banner
@@ -432,7 +434,7 @@ export function useAgentShellRuntime(
           // SSE URL gets `?vk-live=true`, and onNew routes to the
           // follow-up proxy. The VK row still has `source: 'vk'` but
           // we don't mark it read-only.
-          if (body?.source === 'vk') {
+          if (body?.source === "vk") {
             if (body.vk_live_available === true) {
               setVkLive(true);
             } else {
@@ -441,7 +443,7 @@ export function useAgentShellRuntime(
           }
           setCreatedSessionId(initialSessionId);
           setSseError(undefined);
-          setRestorePhase('done');
+          setRestorePhase("done");
           return;
         }
         if (res.status === 404) {
@@ -449,7 +451,7 @@ export function useAgentShellRuntime(
           // on `/` (and a reload doesn't re-probe a known-bad id),
           // then fall through.
           clearSessionUrlPath();
-          setRestorePhase('done');
+          setRestorePhase("done");
           return;
         }
         // Transient/non-404 (5xx, 401, etc.) — KEEP the URL so the
@@ -476,16 +478,16 @@ export function useAgentShellRuntime(
 
   // ─── Step 1: ensure a session exists on mount. ──────────────────────
   useEffect(() => {
-    if (restorePhase !== 'done') return;
+    if (restorePhase !== "done") return;
     if (propSessionId) return;
     if (createdSessionId) return;
     if (!cwd) return;
     let aborted = false;
     void (async () => {
       try {
-        const res = await fetch('/api/sessions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+        const res = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ cwd }),
         });
         if (aborted) return;
@@ -535,7 +537,7 @@ export function useAgentShellRuntime(
                 const gbody = (await gres.json().catch(() => undefined)) as
                   | { cwd?: string }
                   | undefined;
-                if (typeof gbody?.cwd === 'string' && gbody.cwd) {
+                if (typeof gbody?.cwd === "string" && gbody.cwd) {
                   resolvedActiveCwd = gbody.cwd;
                 }
               }
@@ -563,7 +565,7 @@ export function useAgentShellRuntime(
           // Validation failure (e.g. cwd_not_found) — clear the bad value
           // from state + storage so the banner reappears for re-entry,
           // and reloads don't immediately retry the same broken path.
-          if (typeof window !== 'undefined') {
+          if (typeof window !== "undefined") {
             try {
               window.localStorage.removeItem(CWD_STORAGE_KEY);
             } catch {
@@ -593,7 +595,7 @@ export function useAgentShellRuntime(
     // restorePhase = 'done'). Without this guard the first connect
     // would open without `?vk-live=true` and the server would close
     // the channel after the warm-reconnect minimal terminal pair.
-    if (restorePhase !== 'done') return;
+    if (restorePhase !== "done") return;
 
     let cancelled = false;
     let attempt = 0;
@@ -627,7 +629,7 @@ export function useAgentShellRuntime(
       // sequence would re-feed historical events on top of the
       // partial state and duplicate non-idempotent content.
       if (wantsReplay) {
-        dispatch({ type: '__resetForReplay' });
+        dispatch({ type: "__resetForReplay" });
       }
       // VIB-174 — `?vk-live=true` on every connect when bound to a
       // VK live session. The server's events route gates this on the
@@ -635,9 +637,9 @@ export function useAgentShellRuntime(
       // is a no-op. Replay still happens on the first connect so the
       // user sees historical entries before the live deltas attach.
       const params: string[] = [];
-      if (wantsReplay) params.push('replay=true');
-      if (vkLive) params.push('vk-live=true');
-      const url = params.length > 0 ? `${path}?${params.join('&')}` : path;
+      if (wantsReplay) params.push("replay=true");
+      if (vkLive) params.push("vk-live=true");
+      const url = params.length > 0 ? `${path}?${params.join("&")}` : path;
       const es = new EventSource(url);
       source = es;
       // EVENT_TYPES is a const-tuple of the 11 AG-UI event types. We
@@ -652,10 +654,7 @@ export function useAgentShellRuntime(
             // It's an internal protocol marker (NOT an AG-UI event the
             // reducer cares about); flipping `replayCompleted` here
             // gates subsequent reconnects out of the replay path.
-            if (
-              parsed.type === 'Custom' &&
-              parsed.name === 'replay_complete'
-            ) {
+            if (parsed.type === "Custom" && parsed.name === "replay_complete") {
               replayCompleted = true;
               return;
             }
@@ -663,14 +662,18 @@ export function useAgentShellRuntime(
             // doesn't model approvals (they're a transient UI affordance,
             // not part of the message timeline), so we keep that state
             // in the hook and pass it to the UI alongside the runtime.
-            if (parsed.type === 'Custom') {
-              if (parsed.name === 'vk_live_approvals_snapshot') {
-                const v = parsed.value as { approvals?: VkApprovalRequest[] } | null;
+            if (parsed.type === "Custom") {
+              if (parsed.name === "vk_live_approvals_snapshot") {
+                const v = parsed.value as {
+                  approvals?: VkApprovalRequest[];
+                } | null;
                 setVkPendingApprovals(v?.approvals ?? []);
                 return;
               }
-              if (parsed.name === 'vk_live_approval_pending') {
-                const v = parsed.value as { approval?: VkApprovalRequest } | null;
+              if (parsed.name === "vk_live_approval_pending") {
+                const v = parsed.value as {
+                  approval?: VkApprovalRequest;
+                } | null;
                 if (v?.approval) {
                   setVkPendingApprovals((prev) => {
                     const next = prev.filter((a) => a.id !== v.approval!.id);
@@ -680,7 +683,10 @@ export function useAgentShellRuntime(
                 }
                 return;
               }
-              if (parsed.name === 'vk_live_approval_cleared' || parsed.name === 'vk_live_approval_resolved') {
+              if (
+                parsed.name === "vk_live_approval_cleared" ||
+                parsed.name === "vk_live_approval_resolved"
+              ) {
                 const v = parsed.value as { approvalId?: string } | null;
                 if (v?.approvalId) {
                   setVkPendingApprovals((prev) =>
@@ -694,7 +700,7 @@ export function useAgentShellRuntime(
           } catch (err) {
             // Malformed payload — log + flip sseError so the banner can
             // surface it; the reducer doesn't see corrupt events.
-            console.error('[agent-shell] failed to parse SSE event', t, err);
+            console.error("[agent-shell] failed to parse SSE event", t, err);
           }
         });
       }
@@ -742,22 +748,24 @@ export function useAgentShellRuntime(
   useEffect(() => {
     if (!state.lastError) return;
     const t = setTimeout(() => {
-      dispatch({ type: '__clearLastError' });
+      dispatch({ type: "__clearLastError" });
     }, 5000);
     return () => clearTimeout(t);
   }, [state.lastError]);
 
   // ─── Step 4: assistant-ui adapter callbacks. ─────────────────────────
   const onNew = useCallback(
-    async (append: { content: ReadonlyArray<{ type: string; text?: string }> }) => {
-      if (!sessionId) throw new Error('no_session');
+    async (append: {
+      content: ReadonlyArray<{ type: string; text?: string }>;
+    }) => {
+      if (!sessionId) throw new Error("no_session");
       // The append.content can be a string-shaped or part-array shape.
       // assistant-ui passes parts; concatenate text parts. Non-text parts
       // are ignored in v0.1 (no attachments yet).
       const text = (append.content ?? [])
-        .filter((p) => p.type === 'text' && typeof p.text === 'string')
-        .map((p) => p.text ?? '')
-        .join('');
+        .filter((p) => p.type === "text" && typeof p.text === "string")
+        .map((p) => p.text ?? "")
+        .join("");
       if (!text) return;
       // VIB-136 — surface the current selector values with each turn.
       // Round-1 review fix: omit `model` / `effort` entirely when the
@@ -780,8 +788,8 @@ export function useAgentShellRuntime(
         ? `/api/vk-sessions/${sessionId}/follow-up`
         : `/api/sessions/${sessionId}/messages`;
       const res = await fetch(targetUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
@@ -790,7 +798,9 @@ export function useAgentShellRuntime(
         const body = (await res.json().catch(() => undefined)) as
           | { error?: string }
           | undefined;
-        setSseError(`message_post_failed: ${body?.error ?? `HTTP ${res.status}`}`);
+        setSseError(
+          `message_post_failed: ${body?.error ?? `HTTP ${res.status}`}`,
+        );
       }
     },
     [sessionId, vkLive],
@@ -799,7 +809,7 @@ export function useAgentShellRuntime(
   const onCancel = useCallback(async () => {
     if (!sessionId) return;
     try {
-      await fetch(`/api/sessions/${sessionId}/cancel`, { method: 'POST' });
+      await fetch(`/api/sessions/${sessionId}/cancel`, { method: "POST" });
     } catch (err) {
       setSseError(
         `cancel_failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -819,8 +829,8 @@ export function useAgentShellRuntime(
       if (!trimmed) return;
       try {
         const res = await fetch(`/api/sessions/${sessionId}/pending`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text: trimmed }),
         });
         if (!res.ok) {
@@ -849,7 +859,7 @@ export function useAgentShellRuntime(
       try {
         const res = await fetch(
           `/api/sessions/${sessionId}/pending/${pendingId}`,
-          { method: 'DELETE' },
+          { method: "DELETE" },
         );
         if (!res.ok && res.status !== 404) {
           const body = (await res.json().catch(() => undefined)) as
@@ -881,8 +891,8 @@ export function useAgentShellRuntime(
     ) => {
       try {
         const res = await fetch(`/api/vk-approvals/${approvalId}/respond`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             execution_process_id: executionProcessId,
             status: outcome,
@@ -912,74 +922,82 @@ export function useAgentShellRuntime(
   //          text parts, custom `data-thinking` / `data-tool-call` for
   //          the rest — T5 registers MessagePartComponents for those
   //          two custom types).
-  const convertMessage = useCallback(
-    (tm: ThreadMessage): ThreadMessageLike => {
-      if (tm.role === 'user') {
-        return {
-          id: tm.id,
-          role: 'user',
-          content: [{ type: 'text', text: tm.text }],
-        };
-      }
-      // VIB-138 — group consecutive tool-call parts into "tool sequences"
-      // for the outer fold. Singletons stay as `data-tool-call` so the
-      // existing inner-card renderer applies without an outer wrapper.
-      // Multi-tool runs emit one `data-tool-sequence` carrying the full
-      // ordered list, which `<ToolSequenceFold>` collapses to a single
-      // summary line by default.
-      const grouped = groupAssistantParts(tm.parts);
-      const content = grouped.map((g) => {
-        if (g.kind === 'text') {
-          return { type: 'text' as const, text: g.text };
-        }
-        if (g.kind === 'thinking') {
-          return {
-            type: 'data-thinking' as const,
-            data: { thinking: g.thinking },
-          };
-        }
-        if (g.kind === 'tool-call') {
-          return {
-            type: 'data-tool-call' as const,
-            data: {
-              toolCallId: g.call.toolCallId,
-              toolCallName: g.call.toolCallName,
-              argsJson: g.call.argsJson,
-              result: g.call.result,
-            },
-          };
-        }
-        return {
-          type: 'data-tool-sequence' as const,
-          data: { calls: g.calls },
-        };
-      });
-      // Rule B — empty `TextMessage` envelopes are valid. An assistant
-      // message with zero parts is still rendered (the bubble exists but
-      // has no body); assistant-ui requires at least one content part,
-      // so seed an empty text part for the no-parts case.
-      const safeContent = content.length > 0
-        ? content
-        : [{ type: 'text' as const, text: '' }];
+  const convertMessage = useCallback((tm: ThreadMessage): ThreadMessageLike => {
+    if (tm.role === "user") {
       return {
         id: tm.id,
-        role: 'assistant',
-        content: safeContent,
-        // Per-message `status` is mapped 1:1 from the reducer state.
-        // Review fix #2: `RunFinished{cancelled}` produces
-        // `incomplete/cancelled` (not `complete`), `RunError` produces
-        // `incomplete/error` (not `running`).
-        status: tm.status,
+        role: "user",
+        content: [{ type: "text", text: tm.text }],
       };
-    },
-    [],
-  );
+    }
+    // VIB-138 — group consecutive tool-call parts into "tool sequences"
+    // for the outer fold. Singletons stay as `data-tool-call` so the
+    // existing inner-card renderer applies without an outer wrapper.
+    // Multi-tool runs emit one `data-tool-sequence` carrying the full
+    // ordered list, which `<ToolSequenceFold>` collapses to a single
+    // summary line by default.
+    const grouped = groupAssistantParts(tm.parts);
+    const content = grouped.map((g) => {
+      if (g.kind === "text") {
+        return { type: "text" as const, text: g.text };
+      }
+      if (g.kind === "thinking") {
+        return {
+          type: "data-thinking" as const,
+          data: { thinking: g.thinking },
+        };
+      }
+      if (g.kind === "tool-call") {
+        return {
+          type: "data-tool-call" as const,
+          data: {
+            toolCallId: g.call.toolCallId,
+            toolCallName: g.call.toolCallName,
+            argsJson: g.call.argsJson,
+            result: g.call.result,
+          },
+        };
+      }
+      return {
+        type: "data-tool-sequence" as const,
+        data: { calls: g.calls },
+      };
+    });
+    // Rule B — empty `TextMessage` envelopes are valid. An assistant
+    // message with zero parts is still rendered (the bubble exists but
+    // has no body); assistant-ui requires at least one content part,
+    // so seed an empty text part for the no-parts case.
+    const safeContent =
+      content.length > 0 ? content : [{ type: "text" as const, text: "" }];
+    return {
+      id: tm.id,
+      role: "assistant",
+      content: safeContent,
+      // Per-message `status` is mapped 1:1 from the reducer state.
+      // Review fix #2: `RunFinished{cancelled}` produces
+      // `incomplete/cancelled` (not `complete`), `RunError` produces
+      // `incomplete/error` (not `running`).
+      status: tm.status,
+    };
+  }, []);
 
   // ─── Step 6: assemble the assistant-ui runtime. ──────────────────────
   // Memoise the messages array reference per state.messages — assistant-ui
   // diffs on identity, so a fresh array each render would defeat its
   // bookkeeping.
-  const messages = useMemo(() => state.messages, [state.messages]);
+  //
+  // VIB-184 — apply cross-message tool-burst merging before handing the
+  // list to assistant-ui. In real Claude agentic flows each tool_result
+  // bumps `message.id`, so consecutive tool calls land in separate
+  // ThreadMessages. The VIB-138 grouping (`groupAssistantParts`) only
+  // folds within one message; the merger pulls trailing tool-only
+  // assistant messages back into the prior one so the burst then folds
+  // visually as a single sequence. The first message's id is preserved
+  // so assistant-ui's identity-diff still sees a stable bubble.
+  const messages = useMemo(
+    () => mergeAssistantToolBursts(state.messages),
+    [state.messages],
+  );
 
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     messages,
@@ -1016,23 +1034,23 @@ export function useAgentShellRuntime(
 // Constants.
 
 const EVENT_TYPES: readonly AgUiEventType[] = [
-  'RunStarted',
-  'RunFinished',
-  'RunError',
-  'TextMessageStart',
-  'TextMessageContent',
-  'TextMessageEnd',
-  'ToolCallStart',
-  'ToolCallArgs',
-  'ToolCallEnd',
-  'ToolCallResult',
-  'Custom',
+  "RunStarted",
+  "RunFinished",
+  "RunError",
+  "TextMessageStart",
+  "TextMessageContent",
+  "TextMessageEnd",
+  "ToolCallStart",
+  "ToolCallArgs",
+  "ToolCallEnd",
+  "ToolCallResult",
+  "Custom",
   // VIB-151 — soft mid-turn interrupt lifecycle. Server emits via the same
   // SSE channel; the reducer dispatches by `type` like every other event.
   // Listed explicitly so a typed `addEventListener(<type>)` is registered
   // for each (a bare `onmessage` would skip events that carry an `event:`
   // line, which is every AG-UI event in this stream).
-  'MidTurnPending',
-  'MidTurnCanceled',
-  'MidTurnDelivered',
+  "MidTurnPending",
+  "MidTurnCanceled",
+  "MidTurnDelivered",
 ] as const;

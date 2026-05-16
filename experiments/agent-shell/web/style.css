@@ -1,6 +1,12 @@
 :root {
   color-scheme: light dark;
-  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    Segoe UI,
+    Roboto,
+    sans-serif;
   font-size: 16px;
 
   /* VIB-162 — density tokens. Defaults preserve the pre-VIB-162 visual
@@ -21,7 +27,7 @@
  * paddings. Wired via `data-density` attribute on <body>, set by
  * `App.tsx` from `useSettings().settings.chatDensity`. Off by default
  * (no attribute → default vars from :root apply unchanged). */
-body[data-density='compact'] {
+body[data-density="compact"] {
   --chat-text-size: 0.81rem;
   --chat-line-height: 1.4;
   --btn-padding-y: 0.25rem;
@@ -32,7 +38,9 @@ body[data-density='compact'] {
 /* VIB-121 — border-box everywhere so percentages account for padding,
  * which keeps the shell padding from forcing horizontal overflow at
  * narrow viewports. */
-*, *::before, *::after {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -83,7 +91,10 @@ body {
    * (handled by the explicit @media block below; this just enables it). */
   flex-wrap: wrap;
 }
-.shell-title { font-size: 1.1rem; margin: 0; }
+.shell-title {
+  font-size: 1.1rem;
+  margin: 0;
+}
 .shell-session {
   color: #9aa0a6;
   font-size: 0.85rem;
@@ -115,7 +126,9 @@ body {
   border-radius: 6px;
   font-size: 0.85rem;
 }
-.err { color: #ff8b8b; }
+.err {
+  color: #ff8b8b;
+}
 
 /* VIB-159 — read-only banner for VK-imported sessions. Sits above the cwd
  * banner so the "this is read-only" affordance is the first thing the
@@ -315,7 +328,9 @@ body {
   color: #eaeaea;
   cursor: pointer;
   text-align: left;
-  transition: background 80ms ease, border-color 80ms ease;
+  transition:
+    background 80ms ease,
+    border-color 80ms ease;
 }
 .vk-question-option:hover {
   background: #232323;
@@ -350,8 +365,8 @@ body {
   opacity: 0.5;
   cursor: not-allowed;
 }
-.composer[data-readonly='true'] .composer-input,
-.composer[data-readonly='true'] .composer-send-icon {
+.composer[data-readonly="true"] .composer-input,
+.composer[data-readonly="true"] .composer-send-icon {
   opacity: 0.55;
 }
 
@@ -623,7 +638,9 @@ body {
    * inside the bubble rather than overflowing the page. */
   min-width: 0;
 }
-.bubble-body p { margin: 0.25rem 0; }
+.bubble-body p {
+  margin: 0.25rem 0;
+}
 .bubble-body pre {
   background: #0b0d12;
   border: 1px solid #2a2f3a;
@@ -644,7 +661,10 @@ body {
    * bubble instead of forcing the bubble wider. */
   overflow-wrap: anywhere;
 }
-.bubble-body pre code { background: transparent; padding: 0; }
+.bubble-body pre code {
+  background: transparent;
+  padding: 0;
+}
 
 .bubble-user {
   justify-content: flex-end;
@@ -728,36 +748,107 @@ body {
   border-left: 2px solid #2a2f3a;
 }
 
-.tool-card {
-  margin: 0.5rem 0 0.5rem 0.5rem;
-  padding: 0.5rem 0.6rem;
-  border: 1px solid #2a2f3a;
-  border-radius: 6px;
-  background: #0d1118;
-  /* VIB-162 — chat-density-driven (see `.thinking`). Tool cards are
-   * variable-height; no fixed-height clipping concern. The inner
-   * `.tool-header` row uses align-items: center, so the smaller text
-   * just shrinks the row height rather than overflowing. */
+/* VIB-184 — tool call as a compact single row. Replaces the prior
+ * heavy `.tool-card` border + header + pill row. A row shows
+ * `[chev] [🔧] ToolName · summary · pill` on one line; clicking
+ * expands the body inline with args + result preview blocks.
+ *
+ * Standalone (single-tool assistant turn) uses `.tool-row`;
+ * sequence-nested rows add `.tool-row-nested` for a tighter left
+ * inset so a burst inside the outer fold reads as one indented
+ * block.                                                              */
+.tool-row {
+  margin: 0.25rem 0;
+  /* VIB-162 — chat-density-driven typography (see `.thinking`). The
+   * row itself is a single line; the inline-end pill keeps to its
+   * own rule's 0.7rem so the badge stays compact regardless of the
+   * surrounding text size. */
   font-size: var(--chat-text-size);
+  /* Subtle left accent rule instead of a full border — keeps a tool
+   * call visually distinct from surrounding markdown without forcing
+   * the heavy card chrome onto every single tool call. */
+  border-left: 2px solid #2a2f3a;
+  padding-left: 0.55rem;
 }
-.tool-header {
+.tool-row[data-open] {
+  /* When expanded, deepen the left accent slightly so the inline body
+   * is clearly grouped under the row trigger. */
+  border-left-color: #3a4150;
+}
+.tool-row-nested {
+  /* Inside a sequence fold the outer fold already provides the left
+   * accent rule. Drop our own border to avoid a double-rule, but keep
+   * the padding-left zeroed so row contents stay aligned with the
+   * fold's body indentation. */
+  margin: 0.15rem 0;
+  border-left: 0;
+  padding-left: 0;
+}
+.tool-row-trigger {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.4rem;
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 0.2rem 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
 }
-.tool-name { font-weight: 600; color: #c8ccd3; }
+.tool-row-trigger:hover .tool-name {
+  color: #e6e9ee;
+}
+.tool-row-trigger:focus-visible {
+  outline: 1px solid #4b6fa8;
+  outline-offset: 2px;
+}
+.tool-row-pill {
+  /* Status badge floats to the inline-end edge of the row. The base
+   * `.tool-pill` rule below sets typography + color; `margin-inline-
+   * start: auto` pushes it past the (truncatable) summary. */
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+}
+.tool-row-body {
+  margin-top: 0.35rem;
+  /* Align the body content under the row's text column (chevron +
+   * icon + spacing ≈ 1.7rem) so args/result preview blocks read as
+   * "details for the row above" rather than floating beside it. */
+  padding-left: 1.7rem;
+  padding-bottom: 0.2rem;
+}
+
+.tool-name {
+  font-weight: 600;
+  color: #c8ccd3;
+  flex: 0 0 auto;
+}
 .tool-pill {
   font-size: 0.7rem;
   padding: 0.1rem 0.45rem;
   border-radius: 999px;
   text-transform: lowercase;
 }
-.tool-pill-pending { background: #3a2f1c; color: #f5c97e; }
-.tool-pill-done { background: #1f3a2c; color: #7ee2a1; }
-.tool-pill-cancelled { background: #3a2222; color: #ff8b8b; }
+.tool-pill-pending {
+  background: #3a2f1c;
+  color: #f5c97e;
+}
+.tool-pill-done {
+  background: #1f3a2c;
+  color: #7ee2a1;
+}
+.tool-pill-cancelled {
+  background: #3a2222;
+  color: #ff8b8b;
+}
 
-.tool-section { margin-top: 0.4rem; }
+.tool-section {
+  margin-top: 0.4rem;
+}
 .tool-section-label {
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -783,31 +874,10 @@ body {
   cursor: pointer;
   font-size: 0.78rem;
 }
-.tool-toggle:hover { text-decoration: underline; }
-
-/* VIB-138 — two-level fold for consecutive tool calls.                 */
-/* Inner card collapsible: the existing `.tool-card` keeps its shell;   */
-/* the new `.tool-disclosure` button replaces the static name label and */
-/* `.tool-body` wraps the args/result/rich sections so they hide when   */
-/* the card is collapsed. The pill stays visible in both states so the  */
-/* user can scan status without expanding.                              */
-.tool-disclosure {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex: 1 1 auto;
-  min-width: 0;
-  background: transparent;
-  border: none;
-  padding: 0;
-  margin: 0;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+.tool-toggle:hover {
+  text-decoration: underline;
 }
-.tool-disclosure:hover .tool-name { color: #e6e9ee; }
-.tool-disclosure:focus-visible { outline: 1px solid #4b6fa8; outline-offset: 2px; }
+
 .tool-chevron {
   display: inline-block;
   width: 0.85rem;
@@ -832,10 +902,10 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  flex: 1 1 auto;
 }
-.tool-body { margin-top: 0.4rem; }
 
-/* Outer fold — wraps N inner cards. Single accent strip on the left   */
+/* Outer fold — wraps N inner rows. Single accent strip on the left   */
 /* visually groups the burst; collapsed state shows just the summary   */
 /* row so a long agentic turn reads as message → "5 tool calls" →     */
 /* message.                                                            */
@@ -859,7 +929,9 @@ body {
   text-align: left;
   cursor: pointer;
 }
-.tool-sequence-summary:hover .tool-sequence-count { color: #e6e9ee; }
+.tool-sequence-summary:hover .tool-sequence-count {
+  color: #e6e9ee;
+}
 .tool-sequence-summary:focus-visible {
   outline: 1px solid #4b6fa8;
   outline-offset: 2px;
@@ -877,12 +949,7 @@ body {
   min-width: 0;
 }
 .tool-sequence-body {
-  margin-top: 0.25rem;
-}
-/* Nested inner cards inside a sequence get a slightly tighter margin  */
-/* so the burst reads as one visual unit rather than N detached cards. */
-.tool-sequence-body .tool-card {
-  margin-left: 0;
+  margin-top: 0.2rem;
 }
 
 .composer {
@@ -902,7 +969,9 @@ body {
   align-items: center;
   color: #9aa0a6;
 }
-.composer-status .err { color: #ff8b8b; }
+.composer-status .err {
+  color: #ff8b8b;
+}
 .composer-row {
   display: flex;
   gap: 0.5rem;
@@ -1058,8 +1127,12 @@ body {
   opacity: 0.4;
   animation: agent-shell-thinking-bounce 1.2s infinite ease-in-out both;
 }
-.composer-btn-spinner span:nth-child(1) { animation-delay: -0.32s; }
-.composer-btn-spinner span:nth-child(2) { animation-delay: -0.16s; }
+.composer-btn-spinner span:nth-child(1) {
+  animation-delay: -0.32s;
+}
+.composer-btn-spinner span:nth-child(2) {
+  animation-delay: -0.16s;
+}
 
 /* VIB-117 — "Agent is thinking…" indicator rendered between the message
  * list and the composer. Reserved space stays in the DOM (so layout
@@ -1078,7 +1151,9 @@ body {
   height: 0;
   opacity: 0;
   overflow: hidden;
-  transition: opacity 120ms ease-out, height 120ms ease-out;
+  transition:
+    opacity 120ms ease-out,
+    height 120ms ease-out;
   /* VIB-121 — exempt from the global border-box reset: the fixed
    * `height: 1.4rem` in the .visible rule was authored against
    * content-box, so under border-box the 0.7rem of vertical padding
@@ -1102,12 +1177,24 @@ body {
   opacity: 0.4;
   animation: agent-shell-thinking-bounce 1.2s infinite ease-in-out both;
 }
-.thinking-indicator-dots span:nth-child(1) { animation-delay: -0.32s; }
-.thinking-indicator-dots span:nth-child(2) { animation-delay: -0.16s; }
+.thinking-indicator-dots span:nth-child(1) {
+  animation-delay: -0.32s;
+}
+.thinking-indicator-dots span:nth-child(2) {
+  animation-delay: -0.16s;
+}
 
 @keyframes agent-shell-thinking-bounce {
-  0%, 80%, 100% { opacity: 0.3; transform: translateY(0); }
-  40%           { opacity: 1;   transform: translateY(-0.2rem); }
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-0.2rem);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1173,11 +1260,19 @@ body {
   animation: session-picker-slide-in 160ms ease-out;
 }
 @keyframes session-picker-slide-in {
-  from { transform: translateX(8%); opacity: 0; }
-  to   { transform: translateX(0);   opacity: 1; }
+  from {
+    transform: translateX(8%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .session-picker-panel { animation: none; }
+  .session-picker-panel {
+    animation: none;
+  }
 }
 .session-picker-header {
   display: flex;
@@ -1251,7 +1346,7 @@ body {
    * panel wider than the viewport (375px AC). */
   min-width: 0;
 }
-.session-picker-item-btn:hover:not([aria-disabled='true']) {
+.session-picker-item-btn:hover:not([aria-disabled="true"]) {
   background: #1a1f2b;
 }
 .session-picker-item-btn:focus-visible {
@@ -1487,23 +1582,40 @@ body {
   background: currentColor;
   opacity: 0.85;
 }
-.exec-status-badge.is-idle { color: #8aa1c2; }
-.exec-status-badge.is-running { color: #5dd3ad; }
+.exec-status-badge.is-idle {
+  color: #8aa1c2;
+}
+.exec-status-badge.is-running {
+  color: #5dd3ad;
+}
 .exec-status-badge.is-running .exec-status-badge-dot {
   animation: exec-status-badge-pulse 1.4s ease-in-out infinite;
 }
-.exec-status-badge.is-queued { color: #d9b35f; }
+.exec-status-badge.is-queued {
+  color: #d9b35f;
+}
 .exec-status-badge.is-error {
   color: #fa9a9a;
   border-color: #6b3535;
   background: #2b1818;
 }
-.exec-status-badge.is-awaiting-approval { color: #b58dff; }
-@keyframes exec-status-badge-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.85); }
-  50% { opacity: 1; transform: scale(1.1); }
+.exec-status-badge.is-awaiting-approval {
+  color: #b58dff;
 }
-.shell-exec-badge { margin-inline-start: 0.5rem; }
+@keyframes exec-status-badge-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+.shell-exec-badge {
+  margin-inline-start: 0.5rem;
+}
 
 /* Context-usage gauge — same SVG geometry as VK ContextUsageGauge. */
 .context-usage-gauge {
@@ -1524,24 +1636,39 @@ body {
   font: inherit;
   font-size: 0.78rem;
 }
-.context-usage-gauge-btn:hover:not([aria-disabled='true']) {
+.context-usage-gauge-btn:hover:not([aria-disabled="true"]) {
   background: #181c25;
   border-color: #2a2f3a;
 }
-.context-usage-gauge-btn[aria-disabled='true'] {
+.context-usage-gauge-btn[aria-disabled="true"] {
   cursor: default;
   opacity: 0.55;
 }
-.context-usage-gauge-svg { width: 1.1em; height: 1.1em; }
-.context-usage-gauge-track { stroke: #2a2f3a; }
+.context-usage-gauge-svg {
+  width: 1.1em;
+  height: 1.1em;
+}
+.context-usage-gauge-track {
+  stroke: #2a2f3a;
+}
 .context-usage-gauge-progress {
   transition: stroke-dashoffset 0.4s ease-out;
 }
-.context-usage-gauge-progress.is-empty { stroke: #2a2f3a; }
-.context-usage-gauge-progress.is-low { stroke: #5dd3ad; }
-.context-usage-gauge-progress.is-medium { stroke: #cdd35d; }
-.context-usage-gauge-progress.is-high { stroke: #d99e5f; }
-.context-usage-gauge-progress.is-critical { stroke: #ec6464; }
+.context-usage-gauge-progress.is-empty {
+  stroke: #2a2f3a;
+}
+.context-usage-gauge-progress.is-low {
+  stroke: #5dd3ad;
+}
+.context-usage-gauge-progress.is-medium {
+  stroke: #cdd35d;
+}
+.context-usage-gauge-progress.is-high {
+  stroke: #d99e5f;
+}
+.context-usage-gauge-progress.is-critical {
+  stroke: #ec6464;
+}
 .context-usage-gauge-pct {
   font-variant-numeric: tabular-nums;
   color: #cbd1dc;
@@ -1567,7 +1694,10 @@ body {
   align-items: center;
   margin-bottom: 0.35rem;
 }
-.context-usage-popover-title { font-weight: 600; letter-spacing: 0.02em; }
+.context-usage-popover-title {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
 .context-usage-popover-close {
   background: transparent;
   border: 0;
@@ -1593,7 +1723,7 @@ body {
   padding: 0.1rem 0.15rem;
   border-radius: 0.25rem;
 }
-.context-usage-popover-row[data-measured='false'] {
+.context-usage-popover-row[data-measured="false"] {
   color: #6e7793;
 }
 .context-usage-popover-row-label {
@@ -1604,13 +1734,17 @@ body {
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
-.context-usage-popover-row-hint { color: #5dd3ad; }
+.context-usage-popover-row-hint {
+  color: #5dd3ad;
+}
 .context-usage-popover-note {
   margin: 0.5rem 0 0;
   color: #8aa1c2;
   font-size: 0.78rem;
 }
-.shell-context-gauge { align-self: center; }
+.shell-context-gauge {
+  align-self: center;
+}
 
 /* Mermaid block */
 .mermaid-block {
@@ -1630,7 +1764,9 @@ body {
   color: #8aa1c2;
   font-style: italic;
 }
-.mermaid-block-error { margin: 0 0 0.4rem; }
+.mermaid-block-error {
+  margin: 0 0 0.4rem;
+}
 .mermaid-block-source {
   margin: 0;
   padding: 0.5rem 0.6rem;
@@ -1658,7 +1794,10 @@ body {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   padding: 0.4rem;
 }
-.slash-popover-body { display: flex; flex-direction: column; }
+.slash-popover-body {
+  display: flex;
+  flex-direction: column;
+}
 .slash-popover-list {
   list-style: none;
   margin: 0;
@@ -1692,8 +1831,12 @@ body {
   font-size: 0.78rem;
   color: #8aa1c2;
 }
-.composer-form { position: relative; }
-.composer-form > .composer-row { position: relative; }
+.composer-form {
+  position: relative;
+}
+.composer-form > .composer-row {
+  position: relative;
+}
 
 /* Session picker rename pencil + name surface */
 .session-picker-item {
@@ -1701,7 +1844,10 @@ body {
   align-items: stretch;
   gap: 0.25rem;
 }
-.session-picker-item-btn { flex: 1; min-width: 0; }
+.session-picker-item-btn {
+  flex: 1;
+  min-width: 0;
+}
 .session-picker-item-rename {
   flex-shrink: 0;
   background: transparent;
@@ -1716,7 +1862,10 @@ body {
   background: #1f2532;
   color: #cbd1dc;
 }
-.session-picker-item-rename:disabled { opacity: 0.35; cursor: default; }
+.session-picker-item-rename:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
 .session-picker-item-primary {
   display: flex;
   flex-direction: column;
@@ -1764,7 +1913,10 @@ body {
   justify-content: space-between;
   align-items: center;
 }
-.rename-dialog-title { margin: 0; font-size: 1rem; }
+.rename-dialog-title {
+  margin: 0;
+  font-size: 1rem;
+}
 .rename-dialog-close {
   background: transparent;
   border: 0;
@@ -1777,7 +1929,11 @@ body {
   flex-direction: column;
   gap: 0.55rem;
 }
-.rename-dialog-field { display: flex; flex-direction: column; gap: 0.25rem; }
+.rename-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
 .rename-dialog-field-label {
   font-size: 0.78rem;
   color: #8aa1c2;
@@ -1791,8 +1947,14 @@ body {
   color: #e6e7ea;
   font: inherit;
 }
-.rename-dialog-input:focus { outline: 1px solid #5dd3ad; outline-offset: 0; }
-.rename-dialog-error { margin: 0; font-size: 0.82rem; }
+.rename-dialog-input:focus {
+  outline: 1px solid #5dd3ad;
+  outline-offset: 0;
+}
+.rename-dialog-error {
+  margin: 0;
+  font-size: 0.82rem;
+}
 .rename-dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -1806,9 +1968,19 @@ body {
   cursor: pointer;
   font: inherit;
 }
-.rename-dialog-cancel { background: transparent; color: #cbd1dc; }
-.rename-dialog-submit { background: #1f4c3d; color: #e6e7ea; border-color: #2d6f59; }
-.rename-dialog-submit:disabled { opacity: 0.55; cursor: default; }
+.rename-dialog-cancel {
+  background: transparent;
+  color: #cbd1dc;
+}
+.rename-dialog-submit {
+  background: #1f4c3d;
+  color: #e6e7ea;
+  border-color: #2d6f59;
+}
+.rename-dialog-submit:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 
 /* ─── VIB-161: settings panel ──────────────────────────────────────── */
 
@@ -1828,12 +2000,17 @@ body {
   font-size: 0.8rem;
   white-space: nowrap;
 }
-.settings-trigger:hover { background: #1f2a3d; }
+.settings-trigger:hover {
+  background: #1f2a3d;
+}
 .settings-trigger:focus-visible {
   outline: 2px solid #4a6fa8;
   outline-offset: 1px;
 }
-.settings-trigger-icon { font-size: 0.95rem; line-height: 1; }
+.settings-trigger-icon {
+  font-size: 0.95rem;
+  line-height: 1;
+}
 
 /* Radix Dialog overlay. Full-viewport scrim that intercepts outside
  * clicks (closes the dialog by default via Radix). z-index sits above
@@ -1918,7 +2095,9 @@ body {
   gap: 0.65rem;
   margin-bottom: 1rem;
 }
-.settings-panel-section:last-child { margin-bottom: 0; }
+.settings-panel-section:last-child {
+  margin-bottom: 0;
+}
 .settings-panel-section-title {
   margin: 0;
   font-size: 0.85rem;
@@ -1960,16 +2139,30 @@ body {
 }
 
 @keyframes settings-panel-fade-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 @keyframes settings-panel-pop-in {
-  from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); }
-  to   { opacity: 1; transform: translate(-50%, -50%); }
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px));
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
 }
 @keyframes settings-panel-slide-up {
-  from { transform: translateY(100%); }
-  to   { transform: translateY(0); }
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
 }
 
 /* Mobile sheet (<768px). Full-width, pinned to the bottom of the
@@ -1999,7 +2192,9 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .settings-panel-overlay,
-  .settings-panel { animation: none; }
+  .settings-panel {
+    animation: none;
+  }
 }
 
 /* VIB-162 — compact-mode overrides for surfaces whose default values
@@ -2031,30 +2226,30 @@ body {
  *     code blocks need their own typographic identity); long lines
  *     scroll horizontally as before.
  */
-body[data-density='compact'] .session-picker-item-btn {
+body[data-density="compact"] .session-picker-item-btn {
   /* Default 0.6/0.9 → 0.4/0.6 keeps the same ~33% horizontal-to-vertical
    * ratio as the cwd-banner buttons. Long absolute paths still wrap
    * inside the row (min-width:0 + overflow-wrap:anywhere upstream). */
   padding: 0.4rem 0.6rem;
 }
-body[data-density='compact'] .shell-running {
+body[data-density="compact"] .shell-running {
   /* Pre-VIB-162 literal 0.7rem; ~−15% lands at 0.6rem. */
   font-size: 0.6rem;
 }
-body[data-density='compact'] .composer-send-icon {
+body[data-density="compact"] .composer-send-icon {
   /* Constant icon → smaller compact target. Still satisfies the
    * informal ≥28×28px touch floor for desktop (mobile keeps the
    * default via the @media block elsewhere). */
   width: 1.7rem;
   height: 1.7rem;
 }
-body[data-density='compact'] .cwd-banner-change-btn {
+body[data-density="compact"] .cwd-banner-change-btn {
   /* Tighter padding for the secondary action so the compact cwd row
    * doesn't double-step its height relative to the value pill. */
   padding: 0.18rem 0.55rem;
   font-size: 0.7rem;
 }
-body[data-density='compact'] .runtime-banner-select {
+body[data-density="compact"] .runtime-banner-select {
   /* Track the chat density so the runtime banner reads as part of the
    * same "session config" cluster across modes. */
   font-size: 0.74rem;

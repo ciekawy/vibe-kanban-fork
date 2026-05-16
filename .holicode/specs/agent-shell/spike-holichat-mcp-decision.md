@@ -572,3 +572,37 @@ sends a callback with `intent: callback`, `status: complete`,
 `max_hops: 0`, summarizing PR URL + recommendation + inventory count +
 effort estimate + open questions + alignment notes for VIB-160 / VIB-166
 / VIB-168.
+
+---
+
+## Appendix B — User decisions on §8 open questions (2026-05-16)
+
+User-confirmed answers to the 8 open questions in §8. These are the
+mandate for Phase 1 holichat-mcp implementation. Where the user overrode
+the worker's default, the override is bold.
+
+| # | Question (short) | Decision |
+|---|---|---|
+| 1 | Phase-1 tool scope (5 tools, gate `push_notification`?) | **Accept default**: ship 5 tools; `push_notification` gated behind VIB-165 (web push notifications) landing. |
+| 2 | MCP transport: stdio vs HTTP | **OVERRIDE default**: prefer **Streamable HTTP** as v0.1 default. Stdio remains acceptable as fallback for legacy MCP clients. Rationale: forward-compat with future remote/web holichat deployment without transport switch. |
+| 3 | Process model: separate vs embedded | **Accept default**: separate process. |
+| 4 | Standalone-without-VK story | **Accept default**: accept the gap; holichat-mcp + VK MCP coexist for issue tracking; revisit at VIB-166 D2. |
+| 5 | Namespace overlap policy for Phase 2 | **OVERRIDE default**: option **(b)** — when holichat-mcp lands its own variants of operations VK MCP already provides, holichat-mcp becomes canonical and **VK MCP is documented as legacy / sunset**. Migration path must be documented when Phase 2 begins. |
+| 6 | `PeerCallback` outbound MCP (Phase 2) | **Accept default**: never outbound from backend. MCP stays one-way (Claude Code → holichat-mcp → backend). Peer ack relays through the calling Claude Code session per existing `run_session_prompt` shape. **User confirmation**: "if by 'backend' we mean the new chat backend, then yes." |
+| 7 | MCP resources vs tools | **Accept default**: tools-only for v0.1. **User architectural clarification**: agent reads session state via MCP tools; web SPA reads via REST/SSE. Two surfaces, one backend. |
+| 8 | Discovery of the holichat backend URL | **Accept default + architectural clarification**: env var `HOLICHAT_API_URL` (default `http://localhost:5181`). **User clarification surfaced**: the URL is the SAME endpoint the SPA reads from — three processes (holichat backend, holichat-mcp, browser SPA), one backend; MCP process and SPA both hit the same REST. Env var is just how the MCP process learns the port number. |
+
+### Implementation mandate (derived)
+
+- **Transport**: Streamable HTTP primary, stdio fallback — both wired in the MCP server.
+- **Process model**: separate process spawned/managed by Claude Code (stdio) OR connected to (HTTP); never embedded in backend.
+- **Tool set**: `list_sessions`, `get_session_state`, `post_pending`, `search_history`, `push_notification` (gated behind VIB-165).
+- **Backend coupling**: MCP forwards to `${HOLICHAT_API_URL}/api/...` REST; structured error on backend unavailability.
+- **Namespace policy**: prefix `mcp__holichat__*`. No `create_issue` etc. in Phase 1 (defer to VK MCP). When Phase 2 ever adds overlap, document VK MCP equivalent as legacy in tool description.
+- **Auth**: none for v0.1 (single-user PoC); pluggable shape for v0.2.
+- **Reference**: implementation work captured in follow-up issue (Phase 1 of holichat-mcp) — file under VIB-98 when ready to dispatch. Best landed AFTER VIB-166 extraction since holichat-mcp is a holichat-product feature, not agent-shell-PoC.
+
+### User direction excerpt (verbatim)
+
+> MCP transport ma być lean. Ogólnie wolę http stream ale może studio tez ok. Separate process. ok żeby korzystać w VK issues. 5 dual existence => VK sunset/legacy. 6 — tricky — chyba tak — jeśli przez backend rozumiemy obecny nowy chat backend. 7 — dla agenta oczywiście sesje przez mcp na dziś (dla web client przez api/sse), tak? 8 — znowu chyba nie rozumiem architektury — czy to nie powinien być wspólny ten sam endpoint z którego czytane jest SPA?
+

@@ -20,6 +20,7 @@ import { contextWindowFor } from './context-usage.ts';
 import { openSseChannel, type SseChannel } from './sse.ts';
 import { getVkSession, isVkSessionId, listVkSessions } from './vk-sessions.ts';
 import { replayVkSession } from './vk-replay.ts';
+import { startVkLiveConsumer } from './vk-live-consumer.ts';
 import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
 
 export function buildRoutes(): Hono {
@@ -220,6 +221,12 @@ export function buildRoutes(): Hono {
           source: vk.source,
           currentRunId: null,
           lastActivityAt: vk.last_active_at,
+          // VIB-174 — advertise live-mode capability so the client can
+          // decide whether to enable the live SSE subscription. The
+          // client uses `vk_live_available` to flip the composer into
+          // "VK follow-up" mode (POST proxied to VK REST) instead of
+          // local Claude spawn.
+          vk_live_available: env.vkLiveEnabled && !!env.vkApiBase,
         });
       }
     }
@@ -253,7 +260,21 @@ export function buildRoutes(): Hono {
       // dichotomy carries through.
       if (env.vkSessionDir && (await isVkSessionId(env.vkSessionDir, id))) {
         const wantsReplay = c.req.query('replay') === 'true';
+        // VIB-174 — live mode kicks in when the feature flag is on AND
+        // the VK API base is configured AND the client asked for it via
+        // `?vk-live=true`. The query param lets the frontend pick per-
+        // connect: the first connect (?replay=true) wants the snapshot
+        // closed cleanly; the live binding opens on a subsequent
+        // dedicated `?vk-live=true` connect that stays open.
+        const wantsLive =
+          env.vkLiveEnabled &&
+          !!env.vkApiBase &&
+          c.req.query('vk-live') === 'true';
         const vkDir = env.vkSessionDir;
+        // Holds the live consumer controller across onReady/onClose so a
+        // channel teardown (client disconnect, server shutdown) releases
+        // the upstream WS handles cleanly.
+        let liveCtl: { close: () => void } | undefined;
         return openSseChannel(c, {
           async onReady(ch) {
             if (wantsReplay) {
@@ -273,6 +294,31 @@ export function buildRoutes(): Hono {
                   value: { count },
                 });
               }
+              // Live mode + replay-request: after the snapshot lands,
+              // keep the channel open and attach the live consumer so
+              // the client sees live deltas without a second connect.
+              if (wantsLive && !ch.closed && env.vkApiBase) {
+                liveCtl = startVkLiveConsumer({
+                  vkApiBase: env.vkApiBase,
+                  sessionId: id,
+                  sink: (ev) => {
+                    void ch.send(ev);
+                  },
+                });
+                return; // leave channel open for live binding
+              }
+            } else if (wantsLive) {
+              // Live-only path: no historical replay; attach immediately.
+              if (!ch.closed && env.vkApiBase) {
+                liveCtl = startVkLiveConsumer({
+                  vkApiBase: env.vkApiBase,
+                  sessionId: id,
+                  sink: (ev) => {
+                    void ch.send(ev);
+                  },
+                });
+                return; // leave channel open for live binding
+              }
             } else if (!ch.closed) {
               // Warm-reconnect path: minimal terminal pair so the
               // reducer stays ready without re-feeding the full
@@ -287,7 +333,12 @@ export function buildRoutes(): Hono {
             }
             ch.close();
           },
-          onClose() { /* read-only — no live tail to clean up */ },
+          onClose() {
+            // Live-mode teardown — release the upstream WS handles when
+            // the SSE channel goes away. No-op for replay/warm paths.
+            liveCtl?.close();
+            liveCtl = undefined;
+          },
         });
       }
       const diskPath = join(env.sessionDir, `${id}.jsonl`);
@@ -600,6 +651,148 @@ export function buildRoutes(): Hono {
     await s.activeProc.cancel();
     touch(s);
     return c.json({ ok: true });
+  });
+
+  // VIB-174 — Live VK co-drive: POST a follow-up turn to the VK session.
+  // Mirrors `POST /api/sessions/:id/messages` for native sessions but
+  // proxies to VK's `POST /api/sessions/:id/follow-up`. The client sends
+  // `{ text }`; we resolve the session's executor (via VK's `GET
+  // /api/sessions/:id`) and synthesise a minimal `executor_config`.
+  // The endpoint is only enabled when `env.vkLiveEnabled` AND
+  // `env.vkApiBase` are configured.
+  app.post('/api/vk-sessions/:id/follow-up', async (c) => {
+    if (!env.vkLiveEnabled || !env.vkApiBase) {
+      return c.json({ error: 'vk_live_disabled' }, 503);
+    }
+    const id = c.req.param('id');
+    if (!env.vkSessionDir || !(await isVkSessionId(env.vkSessionDir, id))) {
+      return c.json({ error: 'vk_session_not_found' }, 404);
+    }
+    const body = await safeJson(c);
+    const text =
+      typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) return c.json({ error: 'text_required' }, 400);
+
+    // Resolve the executor for this session via VK's REST. VK's
+    // `GET /api/sessions/:id` returns the latest executor under
+    // `executor` (e.g. "CLAUDE_CODE"). If absent (session never ran),
+    // fall back to the client-provided executor in the request body,
+    // and finally to CLAUDE_CODE as the dogfood default.
+    let executor: string | undefined = undefined;
+    try {
+      const r = await fetch(`${env.vkApiBase}/api/sessions/${id}`);
+      if (r.ok) {
+        const sBody = (await r.json().catch(() => undefined)) as
+          | { data?: { executor?: string | null } }
+          | undefined;
+        const ex = sBody?.data?.executor;
+        if (typeof ex === 'string' && ex) executor = ex;
+      }
+    } catch {
+      /* leave undefined; fall through to body / default */
+    }
+    if (!executor && typeof body?.executor === 'string' && body.executor) {
+      executor = body.executor;
+    }
+    if (!executor) executor = 'CLAUDE_CODE';
+
+    // VK's `CreateFollowUpAttempt` payload — minimal valid shape. The
+    // optional fields (`variant`, `model_id`, etc.) inherit from VK's
+    // configured defaults when absent; that's the right behaviour for
+    // v0.2 since agent-shell doesn't (yet) own the executor selection
+    // UI for VK live sessions.
+    const followUpBody = {
+      prompt: text,
+      executor_config: { executor },
+      retry_process_id: null,
+      force_when_dirty: null,
+      perform_git_reset: null,
+    };
+
+    try {
+      const r = await fetch(
+        `${env.vkApiBase}/api/sessions/${id}/follow-up`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(followUpBody),
+        },
+      );
+      if (!r.ok) {
+        const errText = await r.text().catch(() => '');
+        return c.json(
+          {
+            error: 'vk_follow_up_failed',
+            status: r.status,
+            detail: errText.slice(0, 500),
+          },
+          502,
+        );
+      }
+      const okBody = (await r.json().catch(() => undefined)) as
+        | { data?: { id?: string } }
+        | undefined;
+      return c.json({ ok: true, execution_id: okBody?.data?.id });
+    } catch (err) {
+      return c.json(
+        {
+          error: 'vk_follow_up_request_failed',
+          message: err instanceof Error ? err.message : String(err),
+        },
+        502,
+      );
+    }
+  });
+
+  // VIB-174 — Respond to a VK approval request. Proxies to VK's
+  // `POST /api/approvals/{id}/respond`. The body shape mirrors VK's
+  // `ApprovalResponse { execution_process_id, status: ApprovalOutcome }`.
+  // Same gate as `/follow-up` — requires `vkLiveEnabled` + `vkApiBase`.
+  app.post('/api/vk-approvals/:id/respond', async (c) => {
+    if (!env.vkLiveEnabled || !env.vkApiBase) {
+      return c.json({ error: 'vk_live_disabled' }, 503);
+    }
+    const approvalId = c.req.param('id');
+    const body = await safeJson(c);
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'body_required' }, 400);
+    }
+    // We don't re-validate the shape here — VK's route handler is the
+    // authoritative validator. We forward as-is so the proxy is a thin
+    // pass-through.
+    try {
+      const r = await fetch(
+        `${env.vkApiBase}/api/approvals/${approvalId}/respond`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+      if (!r.ok) {
+        const errText = await r.text().catch(() => '');
+        return c.json(
+          {
+            error: 'vk_approval_respond_failed',
+            status: r.status,
+            detail: errText.slice(0, 500),
+          },
+          502,
+        );
+      }
+      const okBody = (await r.json().catch(() => undefined)) as
+        | { data?: unknown }
+        | undefined;
+      return c.json({ ok: true, outcome: okBody?.data });
+    } catch (err) {
+      return c.json(
+        {
+          error: 'vk_approval_request_failed',
+          message: err instanceof Error ? err.message : String(err),
+        },
+        502,
+      );
+    }
   });
 
   app.delete('/api/sessions/:id', async (c) => {

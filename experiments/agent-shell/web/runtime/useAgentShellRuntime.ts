@@ -140,7 +140,47 @@ export interface UseAgentShellRuntimeResult {
   // probe lands so a brief mount window doesn't disable a native
   // session.
   readOnly: boolean;
+  // VIB-174 — true when the bound session is a VK session AND the
+  // server's `GET /api/sessions/:id` advertised `vk_live_available`.
+  // In this mode:
+  //   - The SSE connect adds `?vk-live=true` so the server attaches
+  //     `vk-live-consumer.ts` after replay completes.
+  //   - The composer's onNew routes to `POST /api/vk-sessions/:id/follow-up`
+  //     instead of `/messages` (a VK live session is NOT a native
+  //     session and `/messages` would 403).
+  //   - `readOnly` stays `false` so the composer is enabled.
+  vkLive: boolean;
+  // VIB-174 — pending VK approval requests, indexed by approval_id.
+  // Surfaced from `Custom { name: 'vk_live_approval_pending' / 'vk_live_approvals_snapshot' }`
+  // events emitted by the server's live consumer. The UI renders an
+  // approval card per entry. Empty when no approvals are pending.
+  vkPendingApprovals: VkApprovalRequest[];
+  // VIB-174 — respond to a pending VK approval. POSTs to the proxy
+  // route which forwards to VK's `POST /api/approvals/{id}/respond`.
+  // The server is the source of truth — the card disappears when
+  // `vk_live_approval_cleared` arrives on SSE.
+  respondToApproval: (
+    approvalId: string,
+    outcome: VkApprovalOutcome,
+    executionProcessId: string,
+  ) => Promise<void>;
 }
+
+// VIB-174 — mirrored from VK's `crates/utils/src/approvals.rs`. We don't
+// import the generated `shared/types.ts` here to keep the experiment
+// self-contained (it lives under `experiments/`, separate workspace).
+export interface VkApprovalRequest {
+  id: string;
+  tool_name: string;
+  execution_process_id: string;
+  created_at: string;
+  timeout_at: string;
+}
+
+export type VkApprovalOutcome =
+  | { status: 'approved' }
+  | { status: 'denied'; reason?: string }
+  | { status: 'answered'; answers: { question: string; answer: string[] }[] };
 
 const CWD_STORAGE_KEY = 'agent-shell.cwd';
 
@@ -149,11 +189,29 @@ const CWD_STORAGE_KEY = 'agent-shell.cwd';
 // non-restore URL and the creation flow proceeds normally.
 const SESSION_PATH_RE =
   /^\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readInitialSessionIdFromUrl(): string | undefined {
   if (typeof window === 'undefined') return undefined;
   const m = SESSION_PATH_RE.exec(window.location.pathname);
   return m ? m[1] : undefined;
+}
+
+// VIB-174 — read `?vk-session=<uuid>` from the URL. Distinct from the
+// `/sessions/<uuid>` path probe (VIB-118) so the user can bind to a VK
+// session without colliding with native session id semantics. The value
+// is a VK uuid (lowercase RFC 4122) — we validate at parse time so a
+// malformed query param falls back to the normal create-session flow.
+function readVkSessionIdFromUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const v = new URL(window.location.href).searchParams.get('vk-session');
+    if (v && UUID_RE.test(v)) return v.toLowerCase();
+  } catch {
+    /* malformed URL — fall through */
+  }
+  return undefined;
 }
 
 // `history.replaceState` (NOT `pushState`) — we don't want every newly-
@@ -276,11 +334,29 @@ export function useAgentShellRuntime(
   // banner when this is `true`. Native sessions never set it; a fresh
   // POST-created session is implicitly native.
   const [readOnly, setReadOnly] = useState(false);
+  // VIB-174 — true when the bound session is a VK session AND the
+  // server reported `vk_live_available: true`. In live mode we add
+  // `?vk-live=true` to the SSE URL and route the composer's send to
+  // the follow-up proxy. Reverts to false on read-only (no live mode).
+  const [vkLive, setVkLive] = useState(false);
+  // VIB-174 — pending VK approvals indexed by approval_id. Surfaced from
+  // Custom SSE events; rendered as approval cards in MessageList.
+  const [vkPendingApprovals, setVkPendingApprovals] = useState<
+    VkApprovalRequest[]
+  >([]);
 
   // VIB-118 — read the URL once at mount. `opts.initialSessionId` (caller
   // prop) wins for testability. If neither is present, restore is skipped.
+  //
+  // VIB-174 — the `?vk-session=<uuid>` param wins over the path probe.
+  // Binding via that param is the canonical way to attach to a live VK
+  // session; the path probe (`/sessions/<uuid>`) is reserved for native
+  // session restore on reload.
   const [initialSessionId] = useState<string | undefined>(
-    () => opts.initialSessionId ?? readInitialSessionIdFromUrl(),
+    () =>
+      opts.initialSessionId ??
+      readVkSessionIdFromUrl() ??
+      readInitialSessionIdFromUrl(),
   );
   // Two-state machine guarding the create-effect: while the restore probe
   // is in flight we MUST NOT POST /api/sessions (would trip the
@@ -293,7 +369,10 @@ export function useAgentShellRuntime(
   type RestorePhase = 'restoring' | 'done';
   const [restorePhase, setRestorePhase] = useState<RestorePhase>(() => {
     if (opts.sessionId) return 'done';
-    const id = opts.initialSessionId ?? readInitialSessionIdFromUrl();
+    const id =
+      opts.initialSessionId ??
+      readVkSessionIdFromUrl() ??
+      readInitialSessionIdFromUrl();
     return id ? 'restoring' : 'done';
   });
 
@@ -338,7 +417,7 @@ export function useAgentShellRuntime(
           // user changed `?cwd=` between visits or cleared
           // localStorage; the server-recorded value is the truth.
           const body = (await res.json().catch(() => undefined)) as
-            | { cwd?: string; source?: string }
+            | { cwd?: string; source?: string; vk_live_available?: boolean }
             | undefined;
           if (typeof body?.cwd === 'string' && body.cwd) {
             setActiveSessionCwd(body.cwd);
@@ -346,8 +425,18 @@ export function useAgentShellRuntime(
           // VIB-159 — surface `source: 'vk'` so the composer + banner
           // can render read-only affordances. Native rows omit `source`
           // (or set it to 'native') — either case leaves readOnly false.
+          //
+          // VIB-174 — when the server reports `vk_live_available`, flip
+          // into live co-drive mode: the composer stays enabled, the
+          // SSE URL gets `?vk-live=true`, and onNew routes to the
+          // follow-up proxy. The VK row still has `source: 'vk'` but
+          // we don't mark it read-only.
           if (body?.source === 'vk') {
-            setReadOnly(true);
+            if (body.vk_live_available === true) {
+              setVkLive(true);
+            } else {
+              setReadOnly(true);
+            }
           }
           setCreatedSessionId(initialSessionId);
           setSseError(undefined);
@@ -498,6 +587,12 @@ export function useAgentShellRuntime(
   // ─── Step 2: SSE channel + reducer dispatch with reconnect/backoff. ──
   useEffect(() => {
     if (!sessionId) return;
+    // Wait until the restore probe completes so the SSE connect has the
+    // accurate `vkLive` flag (the probe sets it before flipping
+    // restorePhase = 'done'). Without this guard the first connect
+    // would open without `?vk-live=true` and the server would close
+    // the channel after the warm-reconnect minimal terminal pair.
+    if (restorePhase !== 'done') return;
 
     let cancelled = false;
     let attempt = 0;
@@ -533,7 +628,15 @@ export function useAgentShellRuntime(
       if (wantsReplay) {
         dispatch({ type: '__resetForReplay' });
       }
-      const url = wantsReplay ? `${path}?replay=true` : path;
+      // VIB-174 — `?vk-live=true` on every connect when bound to a
+      // VK live session. The server's events route gates this on the
+      // feature flag + vkApiBase, so a stray flag on a non-live build
+      // is a no-op. Replay still happens on the first connect so the
+      // user sees historical entries before the live deltas attach.
+      const params: string[] = [];
+      if (wantsReplay) params.push('replay=true');
+      if (vkLive) params.push('vk-live=true');
+      const url = params.length > 0 ? `${path}?${params.join('&')}` : path;
       const es = new EventSource(url);
       source = es;
       // EVENT_TYPES is a const-tuple of the 11 AG-UI event types. We
@@ -554,6 +657,37 @@ export function useAgentShellRuntime(
             ) {
               replayCompleted = true;
               return;
+            }
+            // VIB-174 — intercept VK live approvals state. The reducer
+            // doesn't model approvals (they're a transient UI affordance,
+            // not part of the message timeline), so we keep that state
+            // in the hook and pass it to the UI alongside the runtime.
+            if (parsed.type === 'Custom') {
+              if (parsed.name === 'vk_live_approvals_snapshot') {
+                const v = parsed.value as { approvals?: VkApprovalRequest[] } | null;
+                setVkPendingApprovals(v?.approvals ?? []);
+                return;
+              }
+              if (parsed.name === 'vk_live_approval_pending') {
+                const v = parsed.value as { approval?: VkApprovalRequest } | null;
+                if (v?.approval) {
+                  setVkPendingApprovals((prev) => {
+                    const next = prev.filter((a) => a.id !== v.approval!.id);
+                    next.push(v.approval!);
+                    return next;
+                  });
+                }
+                return;
+              }
+              if (parsed.name === 'vk_live_approval_cleared' || parsed.name === 'vk_live_approval_resolved') {
+                const v = parsed.value as { approvalId?: string } | null;
+                if (v?.approvalId) {
+                  setVkPendingApprovals((prev) =>
+                    prev.filter((a) => a.id !== v.approvalId),
+                  );
+                }
+                return;
+              }
             }
             dispatch(parsed);
           } catch (err) {
@@ -599,7 +733,7 @@ export function useAgentShellRuntime(
       cancelled = true;
       cleanup();
     };
-  }, [sessionId]);
+  }, [sessionId, vkLive, restorePhase]);
 
   // ─── Step 3: auto-clear `state.lastError` after 5s. ──────────────────
   // T4 spec: RunError sets lastError; the banner clears after 5s. Uses
@@ -636,7 +770,15 @@ export function useAgentShellRuntime(
       const payload: Record<string, string> = { text };
       if (model !== undefined) payload.model = model;
       if (effort !== undefined) payload.effort = effort;
-      const res = await fetch(`/api/sessions/${sessionId}/messages`, {
+      // VIB-174 — in VK live mode the composer's send routes to the
+      // follow-up proxy. The proxy POSTs to VK's
+      // `/api/sessions/:id/follow-up`; VK spawns a new execution
+      // process and the agent-shell live consumer picks it up via
+      // the lifecycle WS automatically.
+      const targetUrl = vkLive
+        ? `/api/vk-sessions/${sessionId}/follow-up`
+        : `/api/sessions/${sessionId}/messages`;
+      const res = await fetch(targetUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -650,7 +792,7 @@ export function useAgentShellRuntime(
         setSseError(`message_post_failed: ${body?.error ?? `HTTP ${res.status}`}`);
       }
     },
-    [sessionId],
+    [sessionId, vkLive],
   );
 
   const onCancel = useCallback(async () => {
@@ -723,6 +865,43 @@ export function useAgentShellRuntime(
       }
     },
     [sessionId],
+  );
+
+  // VIB-174 — respond to a pending VK approval via the proxy route.
+  // The proxy forwards to VK's `POST /api/approvals/{id}/respond` with
+  // the canonical `ApprovalResponse { execution_process_id, status }`
+  // shape. Errors surface via sseError; the approval card disappears
+  // when `vk_live_approval_cleared` lands on SSE (server-authoritative).
+  const respondToApproval = useCallback(
+    async (
+      approvalId: string,
+      outcome: VkApprovalOutcome,
+      executionProcessId: string,
+    ) => {
+      try {
+        const res = await fetch(`/api/vk-approvals/${approvalId}/respond`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            execution_process_id: executionProcessId,
+            status: outcome,
+          }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => undefined)) as
+            | { error?: string }
+            | undefined;
+          setSseError(
+            `approval_respond_failed: ${body?.error ?? `HTTP ${res.status}`}`,
+          );
+        }
+      } catch (err) {
+        setSseError(
+          `approval_respond_failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [],
   );
 
   // ─── Step 5: convert internal ThreadMessage → assistant-ui's
@@ -813,6 +992,9 @@ export function useAgentShellRuntime(
     submitPending,
     cancelPending,
     readOnly,
+    vkLive,
+    vkPendingApprovals,
+    respondToApproval,
   };
 }
 

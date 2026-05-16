@@ -111,6 +111,213 @@ body {
   font-weight: 600;
   margin-right: 0.15rem;
 }
+
+/* VIB-174 — live VK co-drive banner. Green accent (distinct from the
+ * amber read-only banner) signals "you can write to this session". */
+.vk-live-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0.75rem 0 0.25rem;
+  padding: 0.55rem 0.85rem;
+  background: #102a18;
+  border: 1px solid #1a5a30;
+  border-radius: 8px;
+  color: #8af0a8;
+  font-size: 0.86rem;
+}
+.vk-live-banner-icon {
+  font-size: 1.1rem;
+  line-height: 1;
+}
+.vk-live-banner-text strong {
+  color: #a8f7c0;
+  font-weight: 600;
+  margin-right: 0.15rem;
+}
+
+/* VIB-174 — pending VK approvals list. Renders below the live banner;
+ * each card is the user's call-to-action when VK is awaiting permission
+ * to run a tool. The red accent grabs attention without being alarming. */
+.vk-approvals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.75rem 0 0.25rem;
+}
+.vk-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  background: #2c1a1a;
+  border: 1px solid #5c2a2a;
+  border-radius: 8px;
+  color: #f0c8c8;
+  font-size: 0.86rem;
+}
+.vk-approval-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+.vk-approval-card-tool {
+  font-weight: 600;
+  color: #ffd8d8;
+}
+.vk-approval-card-meta {
+  font-size: 0.78rem;
+  opacity: 0.7;
+}
+.vk-approval-card-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.vk-approval-btn {
+  padding: 0.35rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: #2a2a2a;
+  color: #eaeaea;
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+.vk-approval-btn-approve {
+  background: #1a5a30;
+  border-color: #2a8050;
+  color: #c0f0d0;
+}
+.vk-approval-btn-approve:hover {
+  background: #226a3a;
+}
+.vk-approval-btn-deny {
+  background: #5a1a1a;
+  border-color: #802a2a;
+  color: #f0c0c0;
+}
+.vk-approval-btn-deny:hover {
+  background: #6a2222;
+}
+
+/* VIB-174 — rich tool-card variants (FileEdit diff, AskUserQuestion). */
+.vk-file-edit-path {
+  font-size: 0.82rem;
+  color: #d4d4d4;
+}
+.vk-unified-diff {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  padding: 0.4rem 0.55rem;
+  overflow-x: auto;
+  white-space: pre;
+}
+.vk-diff-line {
+  display: block;
+}
+.vk-diff-add {
+  background: rgba(46, 160, 67, 0.15);
+  color: #aaf0a0;
+}
+.vk-diff-del {
+  background: rgba(248, 81, 73, 0.15);
+  color: #f0a0a0;
+}
+.vk-diff-hunk {
+  color: #80a0d0;
+}
+.vk-diff-file-header {
+  color: #c0c0d0;
+  font-weight: 600;
+}
+.vk-file-write-badge,
+.vk-file-delete-badge {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: #2a2a2a;
+  color: #c0c0c0;
+}
+.vk-file-write-badge {
+  background: #1a3a2a;
+  color: #a0e0b0;
+}
+.vk-file-delete-badge {
+  background: #3a1a1a;
+  color: #e0a0a0;
+}
+.vk-ask-user-question {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.vk-question-header {
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: #d8d8d8;
+}
+.vk-question-text {
+  font-size: 0.82rem;
+  color: #b8b8b8;
+  margin-bottom: 0.35rem;
+}
+.vk-question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.vk-question-option {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.45rem 0.65rem;
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  color: #eaeaea;
+  cursor: pointer;
+  text-align: left;
+  transition: background 80ms ease, border-color 80ms ease;
+}
+.vk-question-option:hover {
+  background: #232323;
+}
+.vk-question-option.selected {
+  background: #1a2a3a;
+  border-color: #3a5a8a;
+}
+.vk-question-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.vk-question-option-label {
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+.vk-question-option-desc {
+  font-size: 0.76rem;
+  opacity: 0.75;
+}
+.vk-question-submit {
+  align-self: flex-start;
+  padding: 0.4rem 0.8rem;
+  border-radius: 6px;
+  background: #1a3a5a;
+  color: #c0e0f0;
+  border: 1px solid #2a5a8a;
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+.vk-question-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .composer[data-readonly='true'] .composer-input,
 .composer[data-readonly='true'] .composer-send-icon {
   opacity: 0.55;

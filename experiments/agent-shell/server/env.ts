@@ -32,6 +32,28 @@ export const env = {
     if (raw === undefined || raw === '') return undefined;
     return raw;
   },
+  // VIB-174 — VK live co-drive. Base URL of the VK HTTP/WS API
+  // (typically `http://localhost:3000`). When set together with
+  // `vkLiveEnabled`, agent-shell can bind to a live VK session via
+  // `?vk-session=<uuid>` URL param and stream events from VK's
+  // `normalized-logs/ws` + `approvals/stream/ws` over the existing
+  // AG-UI SSE channel. Undefined → live mode disabled; VK ids still
+  // surface as read-only history replay (VIB-159).
+  get vkApiBase(): string | undefined {
+    const raw = process.env.AGENT_SHELL_VK_API_BASE;
+    if (raw === undefined || raw === '') return undefined;
+    // Strip trailing slash so callers can string-concat paths.
+    return raw.replace(/\/$/, '');
+  },
+  // VIB-174 — feature flag gate. Defaults off so a stray
+  // `AGENT_SHELL_VK_API_BASE` doesn't silently flip a normal install
+  // into live mode; user has to opt in. Accepts the usual truthy
+  // strings (`1`, `true`, `yes`).
+  get vkLiveEnabled(): boolean {
+    const raw = process.env.AGENT_SHELL_VK_LIVE_ENABLED;
+    if (raw === undefined || raw === '') return false;
+    return ['1', 'true', 'yes', 'on'].includes(raw.toLowerCase());
+  },
   get claudeBin(): string {
     return process.env.CLAUDE_BIN ?? 'claude';
   },

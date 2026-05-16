@@ -12,7 +12,10 @@ import { ComposerPrimitive } from '@assistant-ui/react';
 import {
   AssistantRuntimeProvider,
   useAgentShellRuntime,
+  type VkApprovalRequest,
+  type VkApprovalOutcome,
 } from './runtime/useAgentShellRuntime.ts';
+import { VkLiveProvider } from './runtime/vkLiveContext.tsx';
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
 import { SessionPicker } from './components/SessionPicker';
@@ -146,6 +149,9 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     submitPending,
     cancelPending,
     readOnly,
+    vkLive,
+    vkPendingApprovals,
+    respondToApproval,
   } = useAgentShellRuntime({ model, effort });
 
   // "New session" path: best-effort DELETE the current session so the
@@ -236,6 +242,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <VkLiveProvider value={{ vkLive, respondToApproval }}>
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <main className="shell">
           <header className="shell-header">
@@ -255,6 +262,11 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
             <SettingsTrigger />
           </header>
           {readOnly && <ReadOnlyBanner />}
+          {vkLive && <VkLiveBanner />}
+          <VkApprovalsList
+            approvals={vkPendingApprovals}
+            onRespond={respondToApproval}
+          />
           <CwdBanner
             cwd={cwd}
             activeSessionCwd={activeSessionCwd}
@@ -287,7 +299,102 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
           />
         </main>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      </VkLiveProvider>
     </AssistantRuntimeProvider>
+  );
+}
+
+// VIB-174 — banner shown when the bound session is a VK live co-drive.
+// Distinct from `ReadOnlyBanner` (VIB-159) because live mode keeps the
+// composer enabled — the user can submit a follow-up turn which the
+// agent-shell server proxies to VK's REST. Surfaced inline so the user
+// has a clear "I'm steering a VK session, not a native one" indicator.
+function VkLiveBanner() {
+  return (
+    <div
+      className="vk-live-banner"
+      data-testid="vk-live-banner"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="vk-live-banner-icon" aria-hidden="true">
+        🔗
+      </span>
+      <span className="vk-live-banner-text">
+        <strong>Live VK session</strong>
+        {' — '}consuming VK&apos;s execution stream. Follow-up turns route
+        through VK.
+      </span>
+    </div>
+  );
+}
+
+// VIB-174 — inline list of pending VK approval cards. Each card surfaces
+// the tool name + age + Approve / Deny buttons. Rendered above the cwd
+// banner so it's visually prominent. Empty list → no DOM (zero
+// layout cost).
+function VkApprovalsList({
+  approvals,
+  onRespond,
+}: {
+  approvals: readonly VkApprovalRequest[];
+  onRespond: (
+    approvalId: string,
+    outcome: VkApprovalOutcome,
+    executionProcessId: string,
+  ) => void | Promise<void>;
+}) {
+  if (approvals.length === 0) return null;
+  return (
+    <div
+      className="vk-approvals-list"
+      data-testid="vk-approvals-list"
+      data-approval-count={approvals.length}
+      role="region"
+      aria-label="VK approvals"
+    >
+      {approvals.map((a) => (
+        <div
+          key={a.id}
+          className="vk-approval-card"
+          data-testid="vk-approval-card"
+          data-approval-id={a.id}
+        >
+          <div className="vk-approval-card-header">
+            <span className="vk-approval-card-tool">{a.tool_name}</span>
+            <span className="vk-approval-card-meta">
+              awaiting approval
+            </span>
+          </div>
+          <div className="vk-approval-card-actions">
+            <button
+              type="button"
+              className="vk-approval-btn vk-approval-btn-approve"
+              onClick={() =>
+                void onRespond(a.id, { status: 'approved' }, a.execution_process_id)
+              }
+              data-testid="vk-approval-approve"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              className="vk-approval-btn vk-approval-btn-deny"
+              onClick={() =>
+                void onRespond(
+                  a.id,
+                  { status: 'denied' },
+                  a.execution_process_id,
+                )
+              }
+              data-testid="vk-approval-deny"
+            >
+              Deny
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 

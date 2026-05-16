@@ -21,6 +21,16 @@ import { useCallback, useEffect, useState } from 'react';
 
 export const SETTINGS_STORAGE_KEY = 'agent-shell.settings.v1';
 
+// VIB-162 — same-tab change channel. The browser `storage` event ONLY
+// fires in OTHER tabs/windows, not the writing tab, so two `useSettings`
+// consumers in the same tab (e.g. `App` reading `chatDensity` + the
+// SettingsPanel writing it via a Dialog portal) won't observe each
+// other's writes through `storage` alone. We emit a CustomEvent on
+// `window` from `set()` and subscribe to it alongside `storage` in the
+// hook's effect. Pre-VIB-162 there was only one consumer and this didn't
+// matter; VIB-162 introduces the second consumer.
+export const SETTINGS_CHANGE_EVENT = 'agent-shell:settings-change';
+
 export type ChatDensity = 'normal' | 'compact';
 
 export interface Settings {
@@ -68,6 +78,16 @@ function writeSettingsToStorage(s: Settings): void {
     // Storage disabled / quota exceeded — settings still apply for this
     // tab via in-memory state; we just can't persist across reloads.
   }
+  // Always dispatch the same-tab event, even if storage write failed —
+  // the in-memory state of other useSettings consumers must still
+  // converge for this tab's session.
+  try {
+    window.dispatchEvent(
+      new CustomEvent<Settings>(SETTINGS_CHANGE_EVENT, { detail: s }),
+    );
+  } catch {
+    /* CustomEvent unsupported / dispatch refused — degrade silently */
+  }
 }
 
 export interface UseSettingsResult {
@@ -98,8 +118,23 @@ export function useSettings(): UseSettingsResult {
         prev.chatDensity === next.chatDensity ? prev : next,
       );
     };
+    // VIB-162 — same-tab sync. `storage` only fires cross-tab, so two
+    // consumers in the same tab need an in-process channel. The event
+    // carries the full Settings snapshot in `detail`, but we treat it
+    // as a "something changed" signal and re-read from storage for the
+    // same parse-and-fallback path used elsewhere.
+    const onSameTabChange = (): void => {
+      const next = readSettingsFromStorage();
+      setSettings((prev) =>
+        prev.chatDensity === next.chatDensity ? prev : next,
+      );
+    };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    window.addEventListener(SETTINGS_CHANGE_EVENT, onSameTabChange);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(SETTINGS_CHANGE_EVENT, onSameTabChange);
+    };
   }, []);
 
   const set = useCallback<UseSettingsResult['set']>((key, value) => {

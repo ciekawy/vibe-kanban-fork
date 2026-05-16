@@ -1,7 +1,8 @@
 // VIB-161 — Settings panel. Foundation for future user-facing
-// preferences. v1 ships the surface (Radix Dialog) + persistence
-// (`useSettings` → localStorage) + ONE working toggle (chat density)
-// so the end-to-end wiring is proven before per-setting issues land.
+// preferences. v1 shipped the surface (Radix Dialog) + persistence
+// (`useSettings` → localStorage) + ONE wired toggle (chat density).
+// VIB-162 — the chat density toggle now drives the actual rendering
+// via `<body data-density="...">` + CSS density tokens at :root.
 //
 // Surface adaptation:
 //   - Desktop (≥768px): centered modal anchored at the viewport center.
@@ -57,9 +58,9 @@ export function SettingsPanel({ open, onOpenChange }: SettingsPanelProps) {
           <div className="settings-panel-body">
             <section
               className="settings-panel-section"
-              data-testid="settings-section-appearance"
+              data-testid="settings-section-display"
             >
-              <h3 className="settings-panel-section-title">Appearance</h3>
+              <h3 className="settings-panel-section-title">Display</h3>
               <ChatDensityField
                 value={settings.chatDensity}
                 onChange={(v) => set('chatDensity', v)}
@@ -78,11 +79,10 @@ export function SettingsPanel({ open, onOpenChange }: SettingsPanelProps) {
   );
 }
 
-// Placeholder density toggle. The actual rendering pass that consumes
-// `chatDensity` ships in VIB-162; for now this control just round-trips
-// the value through `localStorage` so the panel infra is validated
-// end-to-end. The label intentionally mentions VIB-162 so the next dev
-// knows where the visual change lives.
+// Chat density toggle. Persists via `useSettings` (localStorage) and
+// drives `<body data-density="...">` from `App` (VIB-162). The CSS
+// density tokens at `:root` flip on the `[data-density="compact"]`
+// selector — see `web/style.css` § VIB-162.
 function ChatDensityField({
   value,
   onChange,
@@ -100,11 +100,12 @@ function ChatDensityField({
         data-testid="settings-field-chat-density"
       >
         <option value="normal">Normal</option>
-        <option value="compact">Compact</option>
+        <option value="compact">Compact (~−15% text)</option>
       </select>
       <span className="settings-panel-field-hint">
-        Visual effect lands in VIB-162; this control already persists
-        your choice so the wiring is proven.
+        Compact mode shrinks chat text and button chrome by about 15%
+        for a tighter, denser surface — useful on small or split
+        screens. Toggle takes effect immediately.
       </span>
     </label>
   );

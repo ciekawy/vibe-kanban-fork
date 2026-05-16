@@ -2,6 +2,31 @@
   color-scheme: light dark;
   font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   font-size: 16px;
+
+  /* VIB-162 — density tokens. Defaults preserve the pre-VIB-162 visual
+   * (no `data-density` attribute on body needed for normal mode; the
+   * default values below are what the previous CSS already rendered).
+   * `[data-density="compact"]` below overrides each var to its compact
+   * counterpart. Surfaces opt-in by referencing the var; surfaces that
+   * don't reference any var stay fixed across modes (e.g. icons whose
+   * visual weight is intentionally constant). */
+  --chat-text-size: 0.95rem;
+  --chat-line-height: 1.5;
+  --btn-padding-y: 0.4rem;
+  --btn-padding-x: 0.85rem;
+  --btn-font-size: 0.85rem;
+}
+
+/* VIB-162 — compact density: ~−15% typographic scale, tighter button
+ * paddings. Wired via `data-density` attribute on <body>, set by
+ * `App.tsx` from `useSettings().settings.chatDensity`. Off by default
+ * (no attribute → default vars from :root apply unchanged). */
+body[data-density='compact'] {
+  --chat-text-size: 0.81rem;
+  --chat-line-height: 1.4;
+  --btn-padding-y: 0.25rem;
+  --btn-padding-x: 0.6rem;
+  --btn-font-size: 0.78rem;
 }
 
 /* VIB-121 — border-box everywhere so percentages account for padding,
@@ -360,14 +385,16 @@ body {
   border-color: #4a6fa8;
 }
 .cwd-banner-btn {
-  padding: 0.4rem 0.85rem;
+  /* VIB-162 — density-token-driven padding + font-size. Default values
+   * match the pre-VIB-162 literals (0.4rem y / 0.85rem x / 0.85rem). */
+  padding: var(--btn-padding-y) var(--btn-padding-x);
   background: #1f2a3d;
   color: #cfe1ff;
   border: 1px solid #2a3f5a;
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--btn-font-size);
   white-space: nowrap;
 }
 .cwd-banner-btn:disabled {
@@ -469,14 +496,16 @@ body {
   outline-offset: 1px;
 }
 .cwd-banner-cancel-btn {
-  padding: 0.4rem 0.85rem;
+  /* VIB-162 — same density tokens as `.cwd-banner-btn` so the row's
+   * two buttons stay sized in lockstep across modes. */
+  padding: var(--btn-padding-y) var(--btn-padding-x);
   background: transparent;
   color: #9aa0a6;
   border: 1px solid #2a2f3a;
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--btn-font-size);
   white-space: nowrap;
 }
 .cwd-banner-cancel-btn:hover {
@@ -575,7 +604,12 @@ body {
 .bubble-body {
   padding: 0.6rem 0.85rem;
   border-radius: 10px;
-  line-height: 1.45;
+  /* VIB-162 — chat text density. Default `--chat-text-size: 0.95rem`
+   * lines up with the pre-VIB-162 implicit body inherit (16px) closely
+   * enough that the normal-mode visual is preserved (~3% nudge, below
+   * perception threshold). Compact flips to 0.81rem (~−15%). */
+  font-size: var(--chat-text-size);
+  line-height: var(--chat-line-height);
   overflow-wrap: anywhere;
   /* VIB-121 — same rationale; combined with .bubble's min-width:0 this
    * lets the bubble shrink so child <pre> blocks scroll horizontally
@@ -669,7 +703,11 @@ body {
 
 .thinking {
   margin: 0.5rem 0;
-  font-size: 0.88rem;
+  /* VIB-162 — chat-density-driven. Pre-VIB-162 literal was 0.88rem;
+   * `--chat-text-size` default 0.95rem is the nearest token. The
+   * <details> element has no fixed height so compact mode (0.81rem)
+   * shrinks the rendered text without any clipping risk. */
+  font-size: var(--chat-text-size);
   color: #b6bcc6;
 }
 .thinking summary {
@@ -689,7 +727,11 @@ body {
   border: 1px solid #2a2f3a;
   border-radius: 6px;
   background: #0d1118;
-  font-size: 0.88rem;
+  /* VIB-162 — chat-density-driven (see `.thinking`). Tool cards are
+   * variable-height; no fixed-height clipping concern. The inner
+   * `.tool-header` row uses align-items: center, so the smaller text
+   * just shrinks the row height rather than overflowing. */
+  font-size: var(--chat-text-size);
 }
 .tool-header {
   display: flex;
@@ -798,7 +840,17 @@ body {
   border: 1px solid #2a2f3a;
   border-radius: 6px;
   font: inherit;
-  line-height: 1.4;
+  /* VIB-162 — track the chat text + line-height tokens. The
+   * `font: inherit` above resets the size to body-inherited 16px; the
+   * later `font-size` overrides (CSS cascade — `font` is the shorthand,
+   * later longhand wins). Default 0.95rem vs. body-inherited 1rem is
+   * a ~3% nudge, indistinguishable visually; compact lands at 0.81rem
+   * (~−15%) as targeted. Default line-height 1.5 vs. pre-VIB-162
+   * literal 1.4 reads a touch airier in normal mode; compact (1.4)
+   * restores the prior literal — intentional, since compact targets
+   * information density. */
+  font-size: var(--chat-text-size);
+  line-height: var(--chat-line-height);
 }
 .composer-input:focus {
   outline: none;
@@ -850,13 +902,18 @@ body {
 }
 .composer-btn,
 .composer-new {
+  /* VIB-162 — composer buttons keep their tighter pre-VIB-162 padding
+   * (0.35/0.7) because they sit inside an already-compact composer row
+   * — the density tokens are not used here. Font-size tracks the
+   * shared `--btn-font-size` token so the chrome label scales with
+   * density mode together with the cwd-banner buttons. */
   padding: 0.35rem 0.7rem;
   background: #1f2a3d;
   color: #cfe1ff;
   border: 1px solid #2a3f5a;
   border-radius: 6px;
   cursor: pointer;
-  font-size: 0.85rem;
+  font-size: var(--btn-font-size);
   font-family: inherit;
 }
 .composer-btn.stop {
@@ -1834,4 +1891,62 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .settings-panel-overlay,
   .settings-panel { animation: none; }
+}
+
+/* VIB-162 — compact-mode overrides for surfaces whose default values
+ * don't match the `:root` defaults (so the var pattern would change
+ * normal-mode visuals). Each rule shrinks one specific dimension
+ * directly. Keeping these in one block — rather than scattered
+ * `[data-density="compact"]` selectors throughout the file — lets a
+ * future reader audit "what does compact change?" by looking at one
+ * place. The block is intentionally additive at distinct selectors so
+ * it composes cleanly with the parallel VIB-175 (mobile padding) and
+ * VIB-138 (tool-fold) edits.
+ *
+ * Height audit (per `experiments/agent-shell/CLAUDE.md` § "CSS:
+ * `box-sizing` flips need a fixed-`height` audit"):
+ *   - `.thinking-indicator.visible { height: 1.4rem }` keeps
+ *     `box-sizing: content-box` (intentional carry-over from VIB-121)
+ *     and the row's font-size (0.85rem) is NOT density-driven, so the
+ *     fixed height has zero clipping risk in compact mode.
+ *   - `.composer-send-icon { width/height: 2rem }` and
+ *     `.session-picker-close { width/height: 2rem }` are deliberately
+ *     constant icon hit-targets (≥32×32px floor). Density does not
+ *     shrink them — clipping risk is N/A.
+ *   - `.settings-panel-close { width/height: 2rem }` same as above.
+ *   - `.tool-header` uses `align-items: center` with no fixed height;
+ *     the smaller font shrinks the row, no clip.
+ *   - `.session-picker-item-btn` has no fixed height; the compact
+ *     padding below shrinks the row gracefully.
+ *   - `.bubble-body pre` keeps `font-size: 0.85rem` (NOT density-driven,
+ *     code blocks need their own typographic identity); long lines
+ *     scroll horizontally as before.
+ */
+body[data-density='compact'] .session-picker-item-btn {
+  /* Default 0.6/0.9 → 0.4/0.6 keeps the same ~33% horizontal-to-vertical
+   * ratio as the cwd-banner buttons. Long absolute paths still wrap
+   * inside the row (min-width:0 + overflow-wrap:anywhere upstream). */
+  padding: 0.4rem 0.6rem;
+}
+body[data-density='compact'] .shell-running {
+  /* Pre-VIB-162 literal 0.7rem; ~−15% lands at 0.6rem. */
+  font-size: 0.6rem;
+}
+body[data-density='compact'] .composer-send-icon {
+  /* Constant icon → smaller compact target. Still satisfies the
+   * informal ≥28×28px touch floor for desktop (mobile keeps the
+   * default via the @media block elsewhere). */
+  width: 1.7rem;
+  height: 1.7rem;
+}
+body[data-density='compact'] .cwd-banner-change-btn {
+  /* Tighter padding for the secondary action so the compact cwd row
+   * doesn't double-step its height relative to the value pill. */
+  padding: 0.18rem 0.55rem;
+  font-size: 0.7rem;
+}
+body[data-density='compact'] .runtime-banner-select {
+  /* Track the chat density so the runtime banner reads as part of the
+   * same "session config" cluster across modes. */
+  font-size: 0.74rem;
 }

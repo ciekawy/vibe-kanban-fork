@@ -4,10 +4,12 @@
 
 import {
   useCallback,
+  useEffect,
   useState,
   type ChangeEventHandler,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { useSettings } from './runtime/settings.ts';
 import { ComposerPrimitive } from '@assistant-ui/react';
 import {
   AssistantRuntimeProvider,
@@ -76,6 +78,28 @@ export function App() {
   const newSession = useCallback(() => {
     setSessionVersion((v) => v + 1);
   }, []);
+  // VIB-162 — propagate `chatDensity` to `<body data-density="...">` so
+  // the CSS density tokens flip globally (including Radix-portalled
+  // surfaces like SettingsPanel itself, which renders under body). The
+  // hook lives on `App`, not `AppShell`, so the attribute survives the
+  // "New session" key bump that remounts AppShell. Cleanup removes the
+  // attribute on unmount so a teardown (HMR, route change) doesn't
+  // leave a stale density on a re-mount that lacks the hook.
+  const {
+    settings: { chatDensity },
+  } = useSettings();
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.body.setAttribute('data-density', chatDensity);
+    return () => {
+      // Only remove if we still own the value — otherwise a remount race
+      // could clobber a later mount's write. In practice App only
+      // mounts once per page, so the equality check is belt-and-braces.
+      if (document.body.getAttribute('data-density') === chatDensity) {
+        document.body.removeAttribute('data-density');
+      }
+    };
+  }, [chatDensity]);
   return <AppShell key={sessionVersion} onNewSession={newSession} />;
 }
 

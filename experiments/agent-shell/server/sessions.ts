@@ -2,6 +2,7 @@ import type { SpawnHandle } from './spawn.ts';
 import type { SessionLog } from './log.ts';
 import type { SseChannel } from './sse.ts';
 import type { Emitter } from './agui.ts';
+import type { InboundMessage } from './mailbox.ts';
 import type {
   RunStarted,
   RunFinished,
@@ -9,17 +10,6 @@ import type {
 } from '../shared/agui-types.ts';
 
 export type SessionStatus = 'ready' | 'running' | 'failed';
-
-// VIB-151 — soft mid-turn interrupt buffer entry. The `id` is server-
-// assigned and surfaced to the client via `MidTurnPending`/`Canceled`/
-// `Delivered` events so the UI can match banner rows to wire events.
-export interface PendingMessage {
-  id: string;
-  text: string;
-  // Server-side enqueue timestamp (ms epoch). Used to build the
-  // `[USER MID-TURN] <ISO8601>` prefix at drain time per C3 §3 Model B.
-  ts: number;
-}
 
 export type TurnOutcome = 'success' | 'failed' | 'cancelled';
 
@@ -66,21 +56,29 @@ export interface Session {
   // doesn't leave the next turn trying `--session-id` again (claude has
   // already written the session metadata).
   claudeInitialized: boolean;
-  // VIB-151 — soft mid-turn interrupt buffer. FIFO per C3 §3 Model B.
+  // VIB-169 — session mailbox (was `pendingMessages` in VIB-151).
   // Populated by `POST /api/sessions/:id/pending` while a turn is in
-  // flight (`status === 'running'`); drained inside the turn loop wrapper
-  // at each successful turn boundary. Preserved across `failed` and
-  // `cancelled` outcomes so the user decides what to do (manual retry
-  // would still see the queue and can cancel pending entries before
-  // a fresh `POST /messages` starts a new turn — that fresh turn does
-  // NOT auto-drain because boundary draining is the wrapper's job and
-  // applies only to turns started within the loop). Cleared on session
-  // release as part of the GC'd session record.
-  pendingMessages: PendingMessage[];
+  // flight (`status === 'running'`); drained inside the turn loop
+  // wrapper at each successful turn boundary using weighted round-robin
+  // across per-source FIFO buckets (`drain()` in `mailbox.ts`).
+  // Preserved across `failed` and `cancelled` outcomes so the user
+  // decides what to do (manual retry would still see the queue and can
+  // cancel pending entries before a fresh `POST /messages` starts a new
+  // turn — that fresh turn does NOT auto-drain because boundary
+  // draining is the wrapper's job and applies only to turns started
+  // within the loop). Cleared on session release as part of the GC'd
+  // session record.
+  //
+  // Envelope: each entry is sender-tagged with `source` + correlated
+  // fields (`fromSessionId`, `invocationId`, `schedulerRuleId`) so
+  // downstream code (drain ordering, prompt assembly, observability)
+  // can read sender identity directly. Spec: spike-a2a-coordination-
+  // design.md §§3-5.
+  mailbox: InboundMessage[];
   // VIB-151 — outcome of the most recent completed turn. The turn-loop
   // wrapper (`runTurnLoop` in `routes.ts`) reads this to decide whether
-  // to drain the pending queue at the boundary: only `'success'` triggers
-  // a drain. `'failed'` / `'cancelled'` preserve the queue. `undefined`
+  // to drain the mailbox at the boundary: only `'success'` triggers a
+  // drain. `'failed'` / `'cancelled'` preserve the queue. `undefined`
   // before the first turn completes.
   lastTurnOutcome: TurnOutcome | undefined;
   // VIB-151 R1 — synchronous lock spanning the drain window between
@@ -92,10 +90,10 @@ export interface Session {
   // the event loop while `status === 'ready'`, letting a concurrent
   // `POST /messages` slip in and start a second `runTurnLoop` against
   // the same session. Set synchronously in runTurn's finally when
-  // `lastTurnOutcome === 'success' && pendingMessages.length > 0`;
-  // cleared synchronously in the wrapper after the new turn's status
-  // flip (or in any early-break path that bypasses the drain). POST
-  // `/messages` checks BOTH `status === 'ready'` AND `!drainInProgress`.
+  // `lastTurnOutcome === 'success' && mailbox.length > 0`; cleared
+  // synchronously in the wrapper after the new turn's status flip (or
+  // in any early-break path that bypasses the drain). POST `/messages`
+  // checks BOTH `status === 'ready'` AND `!drainInProgress`.
   drainInProgress: boolean;
 }
 
@@ -131,7 +129,7 @@ export function acquire(opts: {
     emitter: undefined,
     channelLostMidTurn: false,
     claudeInitialized: false,
-    pendingMessages: [],
+    mailbox: [],
     lastTurnOutcome: undefined,
     drainInProgress: false,
   };

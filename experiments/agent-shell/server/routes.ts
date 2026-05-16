@@ -15,6 +15,17 @@ import {
   touch,
   type Session,
 } from './sessions.ts';
+import {
+  cancel as mailboxCancel,
+  drain as mailboxDrain,
+  enqueue as mailboxEnqueue,
+  mailboxConfig,
+  promptPrefix,
+  snapshot as mailboxSnapshot,
+  type EnqueueInput,
+  type InboundMessage,
+  type SenderKind,
+} from './mailbox.ts';
 import { Emitter } from './agui.ts';
 import { contextWindowFor } from './context-usage.ts';
 import { openSseChannel, type SseChannel } from './sse.ts';
@@ -557,10 +568,11 @@ export function buildRoutes(): Hono {
     touch(s);
     await s.log.append({ kind: 'turn_started', runId, text });
 
-    // Fire-and-forget turn loop. The wrapper drains `pendingMessages` at
-    // each successful turn boundary (VIB-151 / C3 §3 Model B); the route
-    // returns 202 immediately so the client sees a "running" state on the
-    // initial POST and observes drain transitions purely via SSE events.
+    // Fire-and-forget turn loop. The wrapper drains `s.mailbox` at each
+    // successful turn boundary (VIB-151 / VIB-169) using weighted round-
+    // robin across per-source FIFO buckets; the route returns 202
+    // immediately so the client sees a "running" state on the initial
+    // POST and observes drain transitions purely via SSE events.
     void runTurnLoop(s, text, runId, { model, effort }).catch(
       async (err: unknown) => {
         await s.log
@@ -579,39 +591,54 @@ export function buildRoutes(): Hono {
     return c.json({ session_id: s.id, runId, status: 'running' }, 202);
   });
 
-  // VIB-151 — POST a mid-turn user message into the soft-interrupt buffer.
-  // Accepted ONLY when a turn is in flight (`status === 'running'`); when
-  // idle the client should POST `/messages` instead. The endpoint is the
-  // one explicit way to enqueue while a turn is running — the composer's
-  // Send button switches to this path automatically when `isRunning`.
+  // VIB-169 — POST a mid-turn message into the session mailbox. Accepted
+  // when a turn is in flight (`status === 'running'`) OR while the
+  // session is in the deterministic drain window between turns
+  // (`drainInProgress === true` — set in `runTurn`'s finally when a
+  // successful turn has queued entries to drain; cleared in
+  // `runTurnLoop` after the next turn's status flip). Without the
+  // drain-window admit, peer/scheduler senders that race the boundary
+  // get 409'd at exactly the handoff this substrate exists to smooth.
+  // The body extends VIB-151's `{ text }` shape with optional sender
+  // attribution (`source`, `fromSessionId`, `invocationId`,
+  // `schedulerRuleId`, `priority`) — `source` defaults to `'user'` so
+  // the existing composer keeps working unchanged. The response is
+  // `EnqueueAck`: `{ status: 'queued' | 'rejected', ... }`.
+  // VIB-169 round-1 review finding #3.
   app.post('/api/sessions/:id/pending', async (c) => {
     const id = c.req.param('id');
     const s = get(id);
     if (!s) return c.json({ error: 'session_not_found' }, 404);
-    if (s.status !== 'running') {
-      // No running turn → there's no boundary to drain at. The client
-      // should retry via `POST /messages` once it sees `RunFinished`.
+    if (s.status !== 'running' && !s.drainInProgress) {
+      // No running turn AND no in-flight drain → there's no boundary
+      // to drain at. The client should retry via `POST /messages` once
+      // it sees `RunFinished`.
       return c.json({ error: 'no_running_turn', status: s.status }, 409);
     }
     const body = await safeJson(c);
-    // VIB-151 R1 — trim server-side. The composer already trims pre-
-    // submit, but the server is the authoritative validator (a hand-
-    // crafted `POST` with `"   "` would otherwise enter the buffer
-    // and be delivered to the LLM as whitespace-only content).
-    const text = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (!text) return c.json({ error: 'text_required' }, 400);
-
-    const pendingId = `pending-${randomUUID()}`;
-    const ts = Date.now();
-    s.pendingMessages.push({ id: pendingId, text, ts });
+    const input = parseEnqueueInput(body);
+    const ack = mailboxEnqueue(s.mailbox, input, mailboxConfig());
+    if (ack.status === 'rejected') {
+      // Map the rejection reason to a sensible HTTP status. The ack body
+      // carries both `reason` (new substrate shape) and `error` (kept as
+      // an alias for the legacy composer surface which reads
+      // `body.error`).
+      const httpStatus = rejectStatusFor(ack.reason);
+      return c.json(ack, httpStatus);
+    }
     touch(s);
+    // VIB-151 — wire-level MidTurn lifecycle event. Kept on the existing
+    // shape (no required `source` field) so the web reducer (VIB-172
+    // territory) continues to apply unchanged. VIB-172 will extend the
+    // event with source attribution.
+    const enqueued = s.mailbox[s.mailbox.length - 1]!;
     await emitMidTurnEvent(s, {
       type: 'MidTurnPending',
-      pendingId,
-      text,
-      ts,
+      pendingId: enqueued.id,
+      text: enqueued.text,
+      ts: enqueued.ts,
     });
-    return c.json({ pendingId, ts }, 202);
+    return c.json(ack, 202);
   });
 
   // VIB-151 — cancel a pending mid-turn entry before the boundary drain.
@@ -624,15 +651,29 @@ export function buildRoutes(): Hono {
     const pendingId = c.req.param('pendingId');
     const s = get(id);
     if (!s) return c.json({ error: 'session_not_found' }, 404);
-    const idx = s.pendingMessages.findIndex((p) => p.id === pendingId);
-    if (idx < 0) return c.json({ ok: true, removed: false });
-    s.pendingMessages.splice(idx, 1);
+    const removed = mailboxCancel(s.mailbox, pendingId);
+    if (!removed) return c.json({ ok: true, removed: false });
     touch(s);
     await emitMidTurnEvent(s, {
       type: 'MidTurnCanceled',
       pendingId,
     });
     return c.json({ ok: true, removed: true });
+  });
+
+  // VIB-169 — GET current mailbox state. Read-only snapshot used by the
+  // (future, VIB-172) UI cold-start fetch and by debugging clients. The
+  // primary feed remains the SSE `MidTurnPending` / `MidTurnCanceled` /
+  // `MidTurnDelivered` events + the `mailbox_drained` Custom event;
+  // this route is the cold-load entry point.
+  app.get('/api/sessions/:id/mailbox', (c) => {
+    const id = c.req.param('id');
+    const s = get(id);
+    if (!s) return c.json({ error: 'session_not_found' }, 404);
+    return c.json({
+      session_id: s.id,
+      entries: mailboxSnapshot(s.mailbox),
+    });
   });
 
   app.post('/api/sessions/:id/cancel', async (c) => {
@@ -899,6 +940,93 @@ export interface TurnOverrides {
 // values reached the spawn path). Fail-soft: missing / non-string /
 // allow-list-miss / empty-string all return `undefined` for that field
 // → spawn falls back to env default.
+// VIB-169 — parse the POST /pending body into a normalised
+// `EnqueueInput`. The pure parser keeps mailbox-domain validation in
+// the mailbox module (single point of enforcement) — its job is the
+// JSON-shape layer only: pull strings out of the body, default
+// `source` to `'user'` so the legacy `{ text }` composer keeps
+// working, and pass everything else through verbatim. Notably, the
+// parser does NOT downgrade unknown `source` values: it preserves the
+// raw string (force-cast via `unknown`) so `mailbox.enqueue` can
+// reject it with `invalid_source` per spec ("all rejections explicit
+// — no silent drops"). VIB-169 round-1 review finding #1.
+export function parseEnqueueInput(
+  body: Record<string, unknown> | undefined,
+): EnqueueInput {
+  const text = typeof body?.text === 'string' ? body.text : '';
+  const rawSource = body?.source;
+  // Preserve any string source verbatim; default missing/non-string
+  // to `'user'`. The mailbox layer validates against the allow-list.
+  let source: SenderKind;
+  if (rawSource === undefined || rawSource === null) {
+    source = 'user';
+  } else if (typeof rawSource === 'string') {
+    // Force-cast so the unknown string survives into `enqueue`'s
+    // VALID_SOURCES check. This is the intentional escape hatch that
+    // makes `invalid_source` rejections reachable from HTTP.
+    source = rawSource as SenderKind;
+  } else {
+    // Non-string source (number / object / boolean) — clearly malformed;
+    // treat as an invalid source (will be rejected by the mailbox layer
+    // with `invalid_source` after the VALID_SOURCES lookup misses).
+    source = String(rawSource) as SenderKind;
+  }
+  const fromSessionId =
+    typeof body?.fromSessionId === 'string' && body.fromSessionId
+      ? body.fromSessionId
+      : undefined;
+  const invocationId =
+    typeof body?.invocationId === 'string' && body.invocationId
+      ? body.invocationId
+      : undefined;
+  const schedulerRuleId =
+    typeof body?.schedulerRuleId === 'string' && body.schedulerRuleId
+      ? body.schedulerRuleId
+      : undefined;
+  const rawPriority = body?.priority;
+  const priority: 'normal' | 'high' | undefined =
+    rawPriority === 'high' || rawPriority === 'normal'
+      ? rawPriority
+      : undefined;
+  return {
+    text,
+    source,
+    ...(fromSessionId ? { fromSessionId } : {}),
+    ...(invocationId ? { invocationId } : {}),
+    ...(schedulerRuleId ? { schedulerRuleId } : {}),
+    ...(priority ? { priority } : {}),
+  };
+}
+
+// VIB-169 — Map an EnqueueAck rejection reason to an HTTP status. Picked
+// to match the legacy VIB-151 surface where possible (text_required was
+// previously 400; the rest are new). Quota / cap rejections are 429 so
+// peers can interpret them as load-shedding rather than auth failures.
+// Correlation-field rejections (`agent_requires_from_session_id`,
+// `scheduler_requires_rule_id`) are 400 — the sender submitted a
+// structurally incomplete envelope, which is a client mistake, not a
+// load condition.
+export function rejectStatusFor(
+  reason:
+    | 'mailbox_full'
+    | 'sender_quota_exceeded'
+    | 'text_required'
+    | 'invalid_source'
+    | 'agent_requires_from_session_id'
+    | 'scheduler_requires_rule_id',
+): 400 | 429 {
+  switch (reason) {
+    case 'text_required':
+    case 'invalid_source':
+    case 'agent_requires_from_session_id':
+    case 'scheduler_requires_rule_id':
+      return 400;
+    case 'mailbox_full':
+    case 'sender_quota_exceeded':
+      return 429;
+  }
+}
+
 export function parseTurnOverrides(
   body: Record<string, unknown> | undefined,
 ): TurnOverrides {
@@ -916,18 +1044,21 @@ export function parseTurnOverrides(
   };
 }
 
-// VIB-151 — server-side turn loop: runs the initial turn, then drains
-// `pendingMessages` at each successful boundary and re-enters with the
-// concatenated `[USER MID-TURN] <ISO8601> <text>` prompt per C3 §3 Model B.
+// VIB-151 / VIB-169 — server-side turn loop: runs the initial turn,
+// then drains `s.mailbox` at each successful boundary and re-enters
+// with the concatenated source-tagged prompt per spike-a2a-coordination-
+// design.md §4.6.
 //
 // The loop terminates when any of:
 //   • the previous turn outcome was `failed` or `cancelled` (preserve
-//     pending so the user decides — manual retry, or DELETE pending)
-//   • the pending queue is empty after a successful turn
+//     mailbox so the user decides — manual retry, or DELETE pending)
+//   • the mailbox is empty after a successful turn
 //
-// Drain ordering: FIFO by insertion order. Multiple entries are joined
-// with a blank line so the LLM sees them as a single composite turn
-// (each individually marked `[USER MID-TURN]`).
+// Drain ordering (VIB-169): weighted round-robin across per-source FIFO
+// buckets — `user:2, agent:1, scheduler:1, system:1` per cycle. All
+// drained entries are joined with a blank line so the LLM sees them as
+// a single composite turn (each marked with its source-tagged prefix
+// via `promptPrefix`).
 async function runTurnLoop(
   s: Session,
   initialText: string,
@@ -942,32 +1073,46 @@ async function runTurnLoop(
     // preserve the queue so the user can decide (manual retry, or DELETE
     // pending entries before issuing a fresh `POST /messages`).
     if (s.lastTurnOutcome !== 'success') break;
-    if (s.pendingMessages.length === 0) break;
-    const drained = s.pendingMessages.splice(0);
-    const drainedIds = drained.map((p) => p.id);
-    text = drained
-      .map(
-        (p) =>
-          `[USER MID-TURN] ${new Date(p.ts).toISOString()} ${p.text}`,
-      )
-      .join('\n\n');
+    if (s.mailbox.length === 0) break;
+    // Weighted round-robin drain across per-source FIFO buckets. Empties
+    // the mailbox in place (drain pulls every entry; the per-cycle
+    // weights only determine the resulting order).
+    const drained = mailboxDrain(s.mailbox);
+    s.mailbox.length = 0;
+    const drainedIds = drained.map((m) => m.id);
+    text = drained.map(promptPrefix).join('\n\n');
     runId = `turn-${randomUUID()}`;
     // Emit MidTurnDelivered BEFORE flipping status to 'running'. The UI
     // reducer interprets this as "drained — dismiss banner"; the following
     // `RunStarted` then opens the new turn. Order on the wire is:
     //   RunFinished{success} (prior turn) → MidTurnDelivered → RunStarted
     // which matches the C3 §3 mermaid sequence (boundary first, new turn
-    // second).
+    // second). VIB-169 adds the `mailbox_drained` Custom event right
+    // after `MidTurnDelivered` so future consumers (peer-agent ack
+    // callbacks in VIB-170; mailbox UI in VIB-172) get the source-
+    // tagged envelope without parsing the prompt prefix back out.
     await emitMidTurnEvent(s, {
       type: 'MidTurnDelivered',
       pendingIds: drainedIds,
       text,
       runId,
     });
+    await emitMidTurnEvent(s, {
+      type: 'Custom',
+      name: 'mailbox_drained',
+      value: {
+        runId,
+        drained: drained.map(serializeDrainedEntry),
+      },
+    });
     await s.log.append({
       kind: 'mid_turn_drained',
       runId,
       drainedIds,
+      // VIB-169 — include per-source counts so JSONL forensic queries
+      // can answer "did this turn drain a peer message?" without
+      // re-parsing the prompt text. Pure observation; no behavior shift.
+      sources: countBySource(drained),
     });
     s.status = 'running';
     s.currentRunId = runId;
@@ -985,6 +1130,37 @@ async function runTurnLoop(
       drainedPendingIds: drainedIds,
     });
   }
+}
+
+// VIB-169 — `mailbox_drained` Custom event payload entry. Mirrors the
+// `InboundMessage` shape but omits sender-private fields that have no
+// consumer in v1 (the envelope carries everything the future peer-ack
+// + UI work needs). Kept as a thin projection so a future refactor can
+// reshape it without touching the drain path.
+function serializeDrainedEntry(m: InboundMessage): Record<string, unknown> {
+  return {
+    id: m.id,
+    source: m.source,
+    text: m.text,
+    ts: m.ts,
+    ...(m.fromSessionId ? { fromSessionId: m.fromSessionId } : {}),
+    ...(m.invocationId ? { invocationId: m.invocationId } : {}),
+    ...(m.schedulerRuleId ? { schedulerRuleId: m.schedulerRuleId } : {}),
+    ...(m.priority ? { priority: m.priority } : {}),
+  };
+}
+
+function countBySource(
+  drained: InboundMessage[],
+): Record<SenderKind, number> {
+  const counts: Record<SenderKind, number> = {
+    user: 0,
+    agent: 0,
+    scheduler: 0,
+    system: 0,
+  };
+  for (const m of drained) counts[m.source] += 1;
+  return counts;
 }
 
 // VIB-151 — direct AG-UI emission outside of a per-turn `Emitter`. Used
@@ -1204,7 +1380,7 @@ async function runTurn(
     // lingers true beyond the drain window itself.
     if (
       s.lastTurnOutcome === 'success' &&
-      s.pendingMessages.length > 0
+      s.mailbox.length > 0
     ) {
       s.drainInProgress = true;
     } else {

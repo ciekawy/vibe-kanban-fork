@@ -475,3 +475,177 @@ Goal of the table: **be the lean, lean local-first chat surface that doesn't mak
 ## Appendix B — A2A handoff context
 
 Dispatched from session `9192e00c-2b14-4cb6-8f97-eb424647bff7` via A2A invocation `2026-05-18T10:32:00Z-vib186`. On completion, this session sends a callback with `intent: callback`, `status: complete`, `max_hops: 0`, summarising PR URL + finding count + recommended MVP cut headline.
+
+---
+
+# VK community signals — validation pass (VIB-187 appendix)
+
+> Appended 2026-05-18 by VIB-187 spike investigator. Source = `BloopAI/vibe-kanban` issues / discussions / forks / commits + linked community repos. Time-box hit (~1.5 h). **All claims linked.** Discord chat data not yet available — see TBD section. 35 VK-side findings collected; mapped 1:1 against VIB-186's recommended cut.
+
+## VIB-187.1 — Per-source findings
+
+### A. Open issues (load-bearing for V1 thesis)
+
+1. **#3417 — "After June 15, `claude -p` will draw from a separate credit pool"** ([url](https://github.com/BloopAI/vibe-kanban/issues/3417)). Anthropic split Pro/Max credits — `claude -p` now bills against a $20-$200/mo programmatic-usage pool. VK's Claude executor uses `claude -p` directly. Filed 2026-05-16; comment trail surfaces `kdlbs/kandev` as a workaround "Claude in CLI mode." **Direct implication for HoliChat: Codex day-one is no longer optional — it's the hedge for an entire cohort about to feel quota pain.**
+2. **#3354 — "Can we get back local-only projects?"** ([url](https://github.com/BloopAI/vibe-kanban/issues/3354)). Already cited in VIB-186; 8 comments — the post-shutdown solo-user pain ranks at the top of the open issue feed by recent activity.
+3. **#3408 — "is this project dead?"** ([url](https://github.com/BloopAI/vibe-kanban/issues/3408)) — 6 comments, 2026-05-16. The community has no clear successor signal 5+ weeks after Bloop's announcement.
+4. **#3415 — domjancik `crates/remote/starter`** ([url](https://github.com/BloopAI/vibe-kanban/issues/3415)) — one-command local self-host bootstrap PR. Windows-safe ports, SSH-agent forwarding off by default. Maintainer Q: "would love to see this merged" — community + maintainer alignment on simpler local-only path.
+5. **#3396 — "Support for self-hosted projects and better export"** ([url](https://github.com/BloopAI/vibe-kanban/issues/3396)). 0.1.44 forced Projects export-only; user request: "Disable projects ONLY IF the client connects to default Bloop Cloud API." Also: **"the export feature is incomplete — it lacks issue links to workspaces and project settings."** Hand-built scrapers required to migrate cleanly.
+6. **#3406 — "Git repository is wiped after deleting VK workspace"** ([url](https://github.com/BloopAI/vibe-kanban/issues/3406)). 2026-05-05. Destructive worktree teardown cleared `.git/objects`. **Insider parallel to Claude Code #46444 — the auto-worktree pattern is unsafe in VK too.**
+7. **#2470 — "Add a flow where you don't need git repository to use vibe-kanban"** ([url](https://github.com/BloopAI/vibe-kanban/issues/2470)) — validates VIB-186 D3-(a) (no-git mode as escape hatch).
+8. **#2076 — feat(mcp): get_workspace_transcript** ([url](https://github.com/BloopAI/vibe-kanban/issues/2076)). Demand for transcript-as-MCP-data alongside tool-call orchestration.
+9. **#3077 — feat(mcp): session control mcp tools** ([url](https://github.com/BloopAI/vibe-kanban/issues/3077)).
+10. **#1646 — MCP tools for sub-task orchestration** ([url](https://github.com/BloopAI/vibe-kanban/issues/1646)) — multi-agent demand at MCP layer.
+11. **#3411 / #1812 — Mistral Vibe executor** ([#3411](https://github.com/BloopAI/vibe-kanban/issues/3411), [#1812](https://github.com/BloopAI/vibe-kanban/issues/1812)) — fresh community executor PR. Indicates contributor capacity exists for executor adapters.
+12. **#2845 / #1841 / #2121 / #1759 — Kimi CLI / Kiro / kilocode CLI / Qoder** (executor breadth requests). Long tail under Claude / Codex / Gemini / OpenCode.
+13. **#1109 — Webhook notifications for task completions** ([url](https://github.com/BloopAI/vibe-kanban/issues/1109)).
+14. **#2024 — Global kanban view for all agents** ([url](https://github.com/BloopAI/vibe-kanban/issues/2024)) — a recurring "give me back the big board" ask. Reflects a vocal but minority cohort vs the "drop the board" ask.
+
+### B. Discussions (loudest insider signal)
+
+15. **#3416 — "Question for users: What's your biggest ask?"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3416)). 2026-05-18 (today), opened by community member looking to drive stability. First reply (@dominikj-cf): **"speed and UX and simpler local development from my side. Depending on docker is a bit of a pain. Executing sessions takes longer compared to direct CLI usage… queue stability and functionality could be improved."** **The community's own list, in 2 sentences: speed, simpler local dev, queue stability. Nothing about adding board features.**
+16. **#3412 — "Single user self-host starter script + workspace-issue connection export"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3412)) + repos [`vibe-kanban-starter`](https://github.com/domjancik/vibe-kanban-starter) + [`vibe-kanban-bloop-migration`](https://github.com/domjancik/vibe-kanban-bloop-migration). domjancik's migration repo description: *"Migration scripts for moving off Bloop's hosted Vibe Kanban Cloud onto a self-hosted instance, including a workaround for the workspace↔issue links the official export omits."* **Validates VIB-186 "migration is the launch story."**
+17. **#2448 — "Support using existing git worktrees instead of auto-generating random branches"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/2448)). 5 comments. Quote from @ChieVFX: *"I'm working in unity, so creating worktrees of 100gb per task and waiting until it imports assets is not feasible. I'd prefer to have a pool of worktrees."* Maintainer @ggordonhall's workaround: *"create a new agent session within the same worktree"* — i.e., the *workaround for auto-worktree-overhead is already opt-in behaviour*, just not surfaced as the default. **Direct insider validation of VIB-186's auto-worktree-is-an-anti-pattern finding.**
+18. **#3308 — "Cross-workspace awareness — let agents see sibling workspace state"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3308)). Proposes `get_sibling_workspaces(issue_id)` MCP tool so siblings on a shared parent issue can coordinate. **Validates MCP-as-coordination-layer thesis and multi-session orchestration demand — both core to holichat-mcp (VIB-167) + agent-session-protocol.**
+19. **#2813 — "Issue-level chat for exploratory planning"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/2813)). **The single strongest insider validation of HoliChat V1 in this entire dataset.** A VK user, in VK's own forum, independently proposes: *"Right now, the chat interface only exists inside a workspace — which means a worktree, a coding agent, and filesystem access. Every conversation with an AI in Vibe Kanban is a coding conversation. But for non-trivial work, there's a critical phase before coding that's currently unaddressed: exploratory planning… Add a lightweight chat interface at the issue level… that talks directly to an AI model API, not through a coding agent CLI."* **This is HoliChat V1's pitch, written by a VK user.**
+20. **#3328 — "Expand MCP tools: git ops, tags, workspaces, pull requests"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3328)). Community contributor already shipped a 10-tool MCP fork: `git_status`, `git_push`, `create_pull_request`, `stop_execution`, `list_branches`, `create_tag`, etc. **Validates that MCP is *the* extension surface power users care about, and that the VK MCP namespace has gravity.**
+21. **#3413 — "Vibe Kanban TUI"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3413)). domjancik built a TUI prototype on `vk/cead-design-an-altern` branch. *"I have felt like I'm going a bit backwards in being able to control what I need from the terminal."* **Confirms the *chat / terminal* surface is what power users want to mod; nobody is building alternate kanban boards.**
+22. **#3346 — "Sad to say good bye to this repo"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3346)). Sentiment marker. Praise framed as *"advanced features and ideas"* — not *"the board."*
+23. **#3120 — Recurring tasks for automated workspace sessions** ([url](https://github.com/BloopAI/vibe-kanban/discussions/3120)) — schedule-as-sender demand from the VK side; matches VIB-186 roadmap item 8.
+24. **#2868 — "Deploying vibe-kanban to server for remote access + auth & Docker"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/2868)). User landed on: *"running vibe-kanban with PM2 + Tailscale VPN… so I can work on my tasks from anywhere in the world, even from my phone using just a browser."* **Direct validation of "browser + mobile, your machine" V1 value-prop.**
+25. **#2951 — "Would using this get me banned from Claude Pro/Max?"** ([url](https://github.com/BloopAI/vibe-kanban/discussions/2951)) — TOS/quota anxiety in the audience, amplified by #3417.
+26. **#2727 — "Solo Dev AI agent mode"** (cited in VIB-186) — confirmed direct community ask for solo-flow.
+
+### C. Forks (community-divergence signal)
+
+27. **`domjancik/vibe-kanban`** ([url](https://github.com/domjancik/vibe-kanban)) — pushed 2026-05-13. Active branches: `add-self-host-starter`, `vk/cead-design-an-altern` (TUI). Single most active community-fork developer post-shutdown.
+28. **`domjancik/vibe-kanban-starter`** ([url](https://github.com/domjancik/vibe-kanban-starter)) — standalone self-host scaffold. Note this is shipped as a *separate* repo first, *then* offered upstream (#3415). Community is hedging: "build outside, propose inwards."
+29. **`domjancik/vibe-kanban-bloop-migration`** ([url](https://github.com/domjancik/vibe-kanban-bloop-migration)) — fills the gap left by VK's incomplete export (#3396).
+30. **`AndyDorff/openboard`** ([url](https://github.com/AndyDorff/openboard)) — VK fork with a rename. Indicates at least one quiet rebrand attempt is in flight.
+31. **`kdlbs/kandev`** ([url](https://github.com/kdlbs/kandev)) — fork that "supports running claude in CLI mode" (per #3417 comment). A Claude-quota-aware variant.
+32. Other 30 most-recent forks: inert (default-branch `main`, no diverging commits). The community-fork ecosystem is **shallow** — most forks are seed-only; signal concentrates around domjancik + a few low-volume contributors.
+
+### D. Recent commits / final-sprint Bloop priorities
+
+33. **The final Bloop sprint (2026-04-10 → 2026-04-24)** was *exit prep only*, not feature work:
+    - `feat: export` (#3344, 2026-04-10) — data-out endpoint
+    - `Sunset project routes to export-only page` (#3387, 2026-04-24)
+    - `Replace README hiring banner with sunsetting notice` (#3388, 2026-04-24)
+    - `Bump Codex to 0.124.0` (#3385), `Bump Claude Code CLI 2.1.119` (#3384)
+    - `Sort model selector models alphabetically` (#3389) — tiny polish
+
+    **Implication: Bloop's perceived critical backlog in their last weeks was — export, executor freshness, README messaging. Nothing else.** No final push toward chat / planning / multi-session UX. Reinforces that the surface VIB-186 wants to inherit (chat) was *not* where Bloop themselves was investing.
+34. **Last upstream commit: 2026-04-24** — zero commits in the 24 days since. The "community-maintained" era is ~3.5 weeks of dormancy + one open question from a would-be community lead (#3416). **The successor vacuum is real and lasting longer than projected.**
+
+### E. README / docs in final weeks
+
+35. **Current README banner:** *"Vibe Kanban is sunsetting."* linking to [the shutdown blog](https://www.vibekanban.com/blog/shutdown). **No "community-maintained successor" CTA, no "join us" call.** The repo's front page is *signalling exit*, not *signalling continuity*. **Bull case for HoliChat: the migration audience has no obvious official heir to default to.**
+
+---
+
+## VIB-187.2 — Validation matrix (the 8 VIB-187 questions)
+
+| # | Question | Verdict | Evidence (issue/discussion IDs) | Action |
+|---|---|---|---|---|
+| 1 | V1 (~11-12 dev-days) — right scope, too small, too big? | **Validates** | #3416 (community asks: stability, speed, simpler local dev, queue); #2813 (chat-first ask); #3412/#3415 (self-host scaffolded *outside* the main repo — i.e. small + sharp wins, not a rewrite) | Hold. Optional amendment: bake "fast cold-start + queue stability" into HCT-3 acceptance criteria. |
+| 2 | V2 (coexist) — does community want coexistence or clean break? | **Validates + nuances** | Split: #3354 / #3396 / #3346 / #3408 lean clean-break / migration; #2868 / #3415 / #3412 lean coexist via self-host of VK + companion tools. domjancik builds *both* (migration AND a self-host starter). | "One product, two modes" holds. Lead with V1 in launch comms (the larger migration audience); surface V2 as `--vk-codrive` rather than as the headliner. |
+| 3 | Drop-the-board — selection bias, or real? | **Validates** | #2813 (insider proposes chat *without* the board); #3413 (community-built TUI, not alternate board); #3416 (no one named "board UX" when invited); #2470 (no-git mode demand). Counter-evidence (#2906 / #2726 / #2024) is the "old UI was better" cohort — vocal but minority. | Hold MVP cut. Promise *roadmap* item: "Optional lightweight tracker" — placates the minority without blocking MVP. |
+| 4 | Worktree opt-in vs auto | **Strongly validates** | #2448 (Unity user explicitly asking for "use existing worktrees"; 100GB worktree pain); #3406 (VK destructive teardown wiped `.git/objects`); maintainer's own workaround in #2448 is opt-in behaviour. | Hold. **Strengthen marketing:** "VK had the auto-worktree footgun too (#3406). HoliChat ships opt-in by default." |
+| 5 | Multi-executor day-one — Claude or Codex-curious or other? | **Validates Claude+Codex; extends with OpenCode pressure** | #3417 (Claude `-p` June 15 quota change motivates a *hedge*); #3411 (community Mistral PR exists); OpenCode has its own active complaint cluster (#3124 parent-idle; discussion #2750 model switching); long tail: kimi 6, droid 7, kiro/kilocode/mistral 2 each — small but real. | **AMEND** — see Amendment 2 below. |
+| 6 | Issue-first vs session-first | **Validates session-first** | #2813 ("issue-level chat" — the user wants chat *before* a worktree exists). #3416 maintainer prompt didn't surface "make issue flow easier." | Hold. |
+| 7 | MCP integration — VK MCP backward-compat concern? | **Extends** | #3328 (10-tool community MCP fork); #3308 (sibling-workspace MCP tools); #2920/#3340 (VK MCP broken on self-hosted — the namespace is *aspired-to* but partly unusable). | **AMEND (soft)** — see Amendment 4 below. |
+| 8 | Migration path — biggest pain points and flinch triggers | **Validates + adds three concrete flinch triggers** | #3396 (incomplete export — drops links + settings); #3406 (worktree wiped git objects — losing uncommitted work); #3417 (June-15 Claude credit-pool surprise); #2868 (Docker / auth deployment friction); #3415/#3412 (one-command local self-host as an unmet need). | **AMEND** — see Amendment 1 below. |
+
+Legend: **Validates** = VK community signal supports VIB-186's cut. **Extends** = signal adds nuance but cut still works. **Strongly validates** = direct insider quote(s) matching the recommendation. **Amend** = concrete diff required.
+
+---
+
+## VIB-187.3 — MVP cut amendments
+
+**VIB-186 holds, with 4 small amendments** — none expand the dev-day budget by more than ~2 days.
+
+### Amendment 1 — Rewrite the migration headline
+
+VIB-186 §6 V1 value-prop one-liner #2 currently reads: *"Your VK history, no Bloop dependency."*
+
+Change to: **"Your VK history, complete — workspace↔issue links included. No Bloop dependency. No `claude -p` quota lock-in."**
+
+- **Source #3396** — VK's official export drops workspace↔issue links and project settings.
+- **Source #3417** — June-15 Claude `-p` change is an active flinch trigger.
+- **Source #3412 / `vibe-kanban-bloop-migration`** — the community has already written workaround tooling; HoliChat shipping a clean import is a higher-tier proposition than "we read your sessions."
+- **Acceptance criteria for HCT-9 (onboarding doc):** include a 4-bullet "what we keep vs official export" comparison.
+
+### Amendment 2 — Seed OpenCode adapter as a community contribution path, not a phase-1.0 ship
+
+VIB-186 D6 picked Claude+Codex day-one + pluggable interface. Insider data shows OpenCode is the next-most-active executor in the VK community (own complaint cluster), and #3417 pressure puts *anything-but-Claude* in spotlight.
+
+Two options:
+
+- **(a) Promote OpenCode adapter to phase-1.0 — HCT-4b**. Adds ~2 dev-days. Marketing payoff: "three executors day-one — Claude, Codex, OpenCode."
+- **(b) Keep VIB-186's plan but seed a "good-first-issue" OpenCode adapter at launch.** Zero dev-day cost. Validates the pluggable interface immediately post-launch via a community PR.
+
+**Recommendation: (b).** Keeps MVP lean; demonstrates the contract is real; defers cost. Add to HCT-4 acceptance criteria: *"Document and seed a tracked good-first-issue: OpenCode adapter (canonical reference)."*
+
+### Amendment 3 — Promote opt-in worktree from phase-1.1 (HCT-8) to phase-1.0
+
+VIB-186 placed manual-worktree toggle as fast-follow. **Insider data (#2448 + #3406) flips the calculus:**
+
+- #2448's Unity user explicitly asks for "use existing worktrees" — this is *not* hypothetical demand; it's filed.
+- #3406's destructive `.git/objects` wipe is the same class of footgun as Claude Code #46444.
+- The maintainer's *own* workaround for #2448 is to surface opt-in behaviour ("new session within same worktree") — VK *knows* this is the right shape; they just don't ship it as the default.
+
+Cost: 1-2 dev-days. Payoff: load-bearing differentiator in the README's first comparison ("VK and Conductor auto-create worktrees. Claude Code auto-creates worktrees by default and shipped #46444. HoliChat lets you opt in.").
+
+**Recommendation: promote HCT-8 from phase-1.1 into the V1 MVP issue list; total V1 budget moves from ~11-12 → ~12-14 dev-days.**
+
+### Amendment 4 — VK-MCP tool-name alias passthrough (soft / post-MVP polish)
+
+Power users in #3328 / #3308 are already wired to `mcp__vibe_kanban__*` names. Phase-1 holichat-mcp can ship a tiny deprecated-alias map covering the 3-4 most-used VK MCP names (e.g. `vibe_kanban__list_workspaces` → `holichat__list_sessions`).
+
+**Cost:** ~0.5 days. **Recommendation:** file as **HCT-7b — "VK-MCP alias passthrough"** (soft-S, post-MVP polish). Not a blocker.
+
+### Confirmed-without-amendment (validated by insider signal)
+
+- **Drop the board** (validated: #2813, #3416's open prompt got no board-features asks)
+- **Session = unit** (validated: #2813's "chat before worktree" framing)
+- **Default = no worktree** (validated: #2448, #3406)
+- **Issue creation post-hoc** (validated: #2813 — issue-level chat *precedes* code)
+- **`gh` deep-link for PR flow** (validated: #3328 — power users already wrote their own MCP PR tools; default doesn't need to be heavyweight)
+- **Local-only JSONL state** (validated: #3416 — community's top three asks are speed, simpler local dev (less Docker), queue stability)
+- **Migration as launch headline** (validated: #3412, #3408, #3346, #3354, #3396 — the migration audience is the *plurality* of post-shutdown signal)
+
+---
+
+## VIB-187.4 — TBD when Discord chat archives arrive (companion VIB-188)
+
+The following 8 questions cannot be answered from GitHub alone. They will be appended to this section once `.holicode/data/vk-discord-export/` is available:
+
+1. **Discord-only requests** not yet filed as GitHub issues. (GitHub captures filers; Discord captures the silent majority. Suspected gaps: realtime / multi-user UX, mobile-specific bugs, agent-cost-transparency.)
+2. **Daily active sentiment** over the Bloop shutdown window (2026-04-10 → present). Is the audience decaying, stabilising, or migrating?
+3. **Competitor mentions** in VK's own Discord — Conductor, AionUi, Kilo Code, ccmanager, Cline, others. Which are getting recommended? Affects HoliChat's positioning.
+4. **Roadmap-by-vote / +1 reactions** — Discord's informal polls often surface a different priority ranking than the issue list.
+5. **Successor-handover signal** — was there a Discord thread where the Bloop team named successors, blessed a fork, or declined to do so? **Critical** for positioning relative to "the official community-maintained VK."
+6. **Solo vs team usage ratio** — GitHub skews solo (per #3354); Discord's social structure may reveal a meaningful team-using subgroup that V2 needs to court.
+7. **`claude -p` June-15 reaction depth** — #3417 surfaced two days ago. Discord likely has 10-50× more discussion. Sizes Amendment 2 (OpenCode priority).
+8. **Self-hosting setup pain catalog** — #2868 + #3415 + #3396 hint; Discord likely has the full failure-mode set.
+
+**Suggested Discord channels to prioritise in VIB-188 export:** `#general`, `#help`, `#feature-requests`, `#announcements`, `#self-hosting` (if exists). Window: 2026-03-01 → present.
+
+---
+
+## VIB-187.5 — Bottom line
+
+VIB-186's recommended MVP cut **is validated by VK-community signal**, with the 4 small amendments above. The most striking validation is **#2813 — "Issue-level chat for exploratory planning"** — a VK user, in VK's own discussions, *independently arrived at the V1 thesis HoliChat is positioning around*. The strongest amendment-driver is the **migration-flinch trifecta**: #3396 (incomplete export) + #3417 (Claude credit-pool surprise) + #2448/#3406 (worktree footguns) — three concrete triggers that V1's README and onboarding must answer directly.
+
+**Confidence:**
+- **High** for V1 cut — now backed by direct insider quotes (#2813, #2448, #3416).
+- **Medium-high** for V2 — the clean-break vs coexist split is real; ratio is TBD from Discord.
+- **Medium** for the VK-fork successor question — the vacuum may resolve over the next 4-12 weeks (towards `domjancik`'s fork, a new maintainer org, or fragmentation). HoliChat should treat all three as live scenarios in messaging.
+
+**One-line summary for callback:** *VIB-186 holds; 4 amendments (migration headline rewrite, OpenCode-as-good-first-issue, opt-in worktree promoted to phase 1.0, soft VK-MCP alias passthrough). #2813 is the smoking-gun insider validation.*
+
+---
+
+## Appendix C — VIB-187 A2A handoff context
+
+Dispatched from session `9192e00c-2b14-4cb6-8f97-eb424647bff7` via A2A invocation `2026-05-18T13:55:00Z-vib187`. On completion, this session sends a callback with `intent: callback`, `status: complete`, `max_hops: 0`, summarising PR URL + VK-finding count (35) + MVP-cut amendments (4 — Amendment 1/2/3/4 above) + TBD-for-Discord item count (8).

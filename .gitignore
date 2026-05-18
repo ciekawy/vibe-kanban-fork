@@ -29,6 +29,7 @@ bindings/
 *.token
 discord-*.token
 .holicode/data/discord-export*/
+.holicode/data/*-discord-export*/
 out/discord/
 
 # IDE

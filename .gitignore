@@ -23,6 +23,14 @@ bindings/
 .env.production.local
 .env.production
 
+# Discord Chat Exporter (VIB-188) — never commit tokens or exports.
+# Tokens should live under ~/secrets/ outside the repo (the wrapper refuses
+# in-repo token paths), but if one slips in, refuse to track.
+*.token
+discord-*.token
+.holicode/data/discord-export*/
+out/discord/
+
 # IDE
 .vscode/
 .idea/

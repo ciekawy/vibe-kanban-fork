@@ -36,8 +36,8 @@
 //   - `isCancelled()` suppression of terminal lines on adapter-initiated
 //     cancel (round-1 review finding #1).
 
-import { readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
 
 // Maximum characters of executor text per synthesised `text_delta` /
 // `thinking_delta` event. Kept well below `parser.ts:MAX_LINE_BYTES`
@@ -84,68 +84,68 @@ export interface EventSource {
 const enc = new TextEncoder();
 
 export function jsonl(obj: unknown): Uint8Array {
-  return enc.encode(JSON.stringify(obj) + '\n');
+  return enc.encode(JSON.stringify(obj) + "\n");
 }
 
 export function messageStartLine(messageId: string): Uint8Array {
   return jsonl({
-    type: 'stream_event',
-    event: { type: 'message_start', message: { id: messageId } },
+    type: "stream_event",
+    event: { type: "message_start", message: { id: messageId } },
   });
 }
 
 export function textBlockStartLine(index = 0): Uint8Array {
   return jsonl({
-    type: 'stream_event',
+    type: "stream_event",
     event: {
-      type: 'content_block_start',
+      type: "content_block_start",
       index,
-      content_block: { type: 'text' },
+      content_block: { type: "text" },
     },
   });
 }
 
 export function textDeltaLine(text: string, index = 0): Uint8Array {
   return jsonl({
-    type: 'stream_event',
+    type: "stream_event",
     event: {
-      type: 'content_block_delta',
+      type: "content_block_delta",
       index,
-      delta: { type: 'text_delta', text },
+      delta: { type: "text_delta", text },
     },
   });
 }
 
 export function thinkingDeltaLine(thinking: string, index = 0): Uint8Array {
   return jsonl({
-    type: 'stream_event',
+    type: "stream_event",
     event: {
-      type: 'content_block_delta',
+      type: "content_block_delta",
       index,
-      delta: { type: 'thinking_delta', thinking },
+      delta: { type: "thinking_delta", thinking },
     },
   });
 }
 
 export function blockStopLine(index = 0): Uint8Array {
   return jsonl({
-    type: 'stream_event',
-    event: { type: 'content_block_stop', index },
+    type: "stream_event",
+    event: { type: "content_block_stop", index },
   });
 }
 
 export function messageStopLine(): Uint8Array {
-  return jsonl({ type: 'stream_event', event: { type: 'message_stop' } });
+  return jsonl({ type: "stream_event", event: { type: "message_stop" } });
 }
 
 export function resultSuccessLine(): Uint8Array {
-  return jsonl({ type: 'result', subtype: 'success' });
+  return jsonl({ type: "result", subtype: "success" });
 }
 
 export function resultErrorLine(tail: string): Uint8Array {
   return jsonl({
-    type: 'result',
-    subtype: 'error',
+    type: "result",
+    subtype: "error",
     result: tail.slice(0, 2048),
     is_error: true,
   });
@@ -154,7 +154,7 @@ export function resultErrorLine(tail: string): Uint8Array {
 /** Slice `text` into chunks ≤ MAX_DELTA_CHARS characters. */
 export function* chunkText(text: string): Iterable<string> {
   if (text.length === 0) {
-    yield '';
+    yield "";
     return;
   }
   for (let i = 0; i < text.length; i += MAX_DELTA_CHARS) {
@@ -199,6 +199,105 @@ export function stdoutStreamSource(opts: StdoutStreamOpts): EventSource {
         await opts.stdout.cancel();
       } catch {
         /* already cancelled / locked */
+      }
+    },
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// stdoutJsonlSource — splits a stdout ReadableStream into JSONL lines
+// and runs each through a `parseLine` callback that yields 0+
+// synthesised Claude stream-json events.
+//
+// VIB-195 — codex emits its own JSONL on stdout (`codex exec --json`),
+// not on a side-file. This source is the equivalent of
+// `transcriptTailSource` for a stream substrate. The seam is the same
+// `parseLine` callback shape so a future executor that also emits
+// JSONL on stdout (Cursor agent? OpenCode?) can reuse this without
+// inventing a fourth strategy.
+
+export interface StdoutJsonlOpts {
+  /** Upstream stream — typically `proc.stdout` from `Bun.spawn`. */
+  stdout: ReadableStream<Uint8Array>;
+  /** Decode one line into 0+ stream-json events. */
+  parseLine: (line: string, state: ParseState) => Iterable<Uint8Array>;
+  /** Stable host message id (e.g. `codex-<thread_id>`). Passed into
+   *  `ParseState.messageId`. */
+  messageId: string;
+  /** Cancel hook — when true, the source closes silently with no
+   *  more emitted lines. */
+  isCancelled?: () => boolean;
+  /** Optional pre-allocated `ParseState`. When provided, the source
+   *  mutates THAT object's flags so the adapter can observe
+   *  `state.emittedAny` after the stream closes. When absent, the
+   *  source allocates its own. (Mirrors `transcriptTailSource` shape.) */
+  state?: ParseState;
+}
+
+export function stdoutJsonlSource(opts: StdoutJsonlOpts): EventSource {
+  let closed = false;
+  const reader = opts.stdout.getReader();
+
+  async function* iterate(): AsyncIterable<Uint8Array> {
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    let pending = "";
+    const state: ParseState = opts.state ?? {
+      messageId: opts.messageId,
+      messageStarted: false,
+      textBlockOpened: false,
+      emittedAny: false,
+    };
+    try {
+      while (!closed) {
+        if (opts.isCancelled?.()) return;
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        pending += decoder.decode(value, { stream: true });
+        let nl = pending.indexOf("\n");
+        while (nl >= 0) {
+          const line = pending.slice(0, nl);
+          pending = pending.slice(nl + 1);
+          if (line.length > 0) {
+            for (const ev of opts.parseLine(line, state)) {
+              if (opts.isCancelled?.()) return;
+              yield ev;
+            }
+          }
+          nl = pending.indexOf("\n");
+        }
+      }
+      // Flush trailing partial line (no newline terminator at EOF).
+      pending += decoder.decode();
+      if (pending.length > 0 && !opts.isCancelled?.()) {
+        for (const ev of opts.parseLine(pending, state)) {
+          if (opts.isCancelled?.()) return;
+          yield ev;
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* already released */
+      }
+    }
+  }
+
+  return {
+    stream: iterate(),
+    async close() {
+      if (closed) return;
+      closed = true;
+      try {
+        reader.releaseLock();
+      } catch {
+        /* already released */
+      }
+      try {
+        await opts.stdout.cancel();
+      } catch {
+        /* already cancelled */
       }
     },
   };
@@ -383,7 +482,8 @@ function sleep(ms: number): Promise<void> {
 }
 
 export function transcriptTailSource(opts: TranscriptTailOpts): EventSource {
-  const discoveryTimeoutMs = opts.discoveryTimeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
+  const discoveryTimeoutMs =
+    opts.discoveryTimeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const locate = opts.locateDir ?? locateDirByPolling;
 
@@ -483,7 +583,7 @@ async function* tailJsonl(opts: {
   closed: () => boolean;
 }): AsyncIterable<Uint8Array> {
   let offset = 0;
-  let pending = '';
+  let pending = "";
   let exitedFlag = false;
   void opts.exited.then(() => {
     exitedFlag = true;
@@ -521,7 +621,7 @@ async function* tailJsonl(opts: {
       offset = size;
       pending += text;
       // Split on `\n`, hold the trailing partial line for the next read.
-      let nl = pending.indexOf('\n');
+      let nl = pending.indexOf("\n");
       while (nl >= 0) {
         const line = pending.slice(0, nl);
         pending = pending.slice(nl + 1);
@@ -531,7 +631,7 @@ async function* tailJsonl(opts: {
             yield ev;
           }
         }
-        nl = pending.indexOf('\n');
+        nl = pending.indexOf("\n");
       }
     }
     if (exitedFlag && size === offset) {

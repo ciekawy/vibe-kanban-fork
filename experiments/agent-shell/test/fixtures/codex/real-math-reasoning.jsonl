@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"019e46a9-27c6-7b51-8bbd-ce12cb99d37a"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"`17 × 23 = 17 × (20 + 3) = 340 + 51 = 391`"}}
+{"type":"turn.completed","usage":{"input_tokens":16176,"cached_input_tokens":6528,"output_tokens":95,"reasoning_output_tokens":64}}

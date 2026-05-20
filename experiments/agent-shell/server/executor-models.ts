@@ -20,18 +20,34 @@
 //     `[]` until VIB-195 / VIB-196 land. The picker UI dims executors
 //     with no models (or no `supported: true` flag from the registry).
 
-import { resolve } from 'node:path';
-import { env } from './env.ts';
+import { resolve } from "node:path";
+import { env } from "./env.ts";
 
 export interface ModelInfo {
   id: string;
   // Free-form provenance — useful for the UI to surface "auto-discovered
   // from `agy`" vs "static fallback" without inspecting the array length.
-  source: 'probe' | 'fallback';
+  source: "probe" | "fallback";
 }
 
 function defaultAgyWrapperPath(): string {
-  return resolve(import.meta.dir, '..', '..', '..', '.holicode/scripts/agy-exec.sh');
+  return resolve(
+    import.meta.dir,
+    "..",
+    "..",
+    "..",
+    ".holicode/scripts/agy-exec.sh",
+  );
+}
+
+function defaultCodexWrapperPath(): string {
+  return resolve(
+    import.meta.dir,
+    "..",
+    "..",
+    "..",
+    ".holicode/scripts/codex-exec.sh",
+  );
 }
 
 // Run the agy wrapper's --list-models mode and parse newline-delimited
@@ -40,25 +56,25 @@ function defaultAgyWrapperPath(): string {
 // implements the same fallback semantically — this layer adds the
 // fault-isolation boundary (if the wrapper file is missing, an exception
 // thrown here returns the fallback list, not a 500).
-export const AGY_FALLBACK_MODELS: readonly string[] = ['gemini-3.5-flash'];
+export const AGY_FALLBACK_MODELS: readonly string[] = ["gemini-3.5-flash"];
 
 export async function listAgyModels(): Promise<ModelInfo[]> {
   const wrapper = env.agyWrapper ?? defaultAgyWrapperPath();
   try {
-    const proc = Bun.spawn([wrapper, '--list-models'], {
-      stdout: 'pipe',
-      stderr: 'pipe',
+    const proc = Bun.spawn([wrapper, "--list-models"], {
+      stdout: "pipe",
+      stderr: "pipe",
     });
     const text = await new Response(proc.stdout as ReadableStream<Uint8Array>)
       .text()
-      .catch(() => '');
+      .catch(() => "");
     const exitCode = await proc.exited;
     if (exitCode !== 0) {
       return fallback();
     }
     const ids = parseModelList(text);
     if (ids.length === 0) return fallback();
-    return ids.map((id) => ({ id, source: 'probe' }));
+    return ids.map((id) => ({ id, source: "probe" }));
   } catch {
     return fallback();
   }
@@ -72,31 +88,34 @@ export function parseModelList(text: string): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   // JSON path
-  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
       if (Array.isArray(parsed)) {
         return parsed
           .map((m) => {
-            if (typeof m === 'string') return m;
-            if (m && typeof m === 'object' && 'id' in m) {
+            if (typeof m === "string") return m;
+            if (m && typeof m === "object" && "id" in m) {
               const id = (m as { id: unknown }).id;
-              return typeof id === 'string' ? id : '';
+              return typeof id === "string" ? id : "";
             }
-            return '';
+            return "";
           })
           .filter((s) => s.length > 0);
       }
-      if (parsed && typeof parsed === 'object' && 'models' in parsed) {
+      if (parsed && typeof parsed === "object" && "models" in parsed) {
         const arr = (parsed as { models: unknown }).models;
         if (Array.isArray(arr)) {
           return arr
             .map((m) =>
-              typeof m === 'string'
+              typeof m === "string"
                 ? m
-                : m && typeof m === 'object' && 'id' in m && typeof (m as { id: unknown }).id === 'string'
-                  ? ((m as { id: string }).id)
-                  : '',
+                : m &&
+                    typeof m === "object" &&
+                    "id" in m &&
+                    typeof (m as { id: unknown }).id === "string"
+                  ? (m as { id: string }).id
+                  : "",
             )
             .filter((s) => s.length > 0);
         }
@@ -107,13 +126,56 @@ export function parseModelList(text: string): string[] {
   }
   // Plain-list path: one id per line.
   return trimmed
-    .split('\n')
+    .split("\n")
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('#'));
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
 }
 
 function fallback(): ModelInfo[] {
-  return AGY_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
+  return AGY_FALLBACK_MODELS.map((id) => ({ id, source: "fallback" }));
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// VIB-195 — codex CLI runtime model discovery.
+//
+// The wrapper's `--list-models` mode parses `~/.codex/models_cache.json`
+// (the codex CLI's own cached model catalogue from the OpenAI API) and
+// prints one slug per line. When the cache is missing or unparseable,
+// the wrapper exits non-zero with empty stdout — same fallback signal
+// as the agy wrapper. The fallback list below is tight: the canonical
+// GPT-5 family defaults + o3 reasoning. The runtime probe surfaces the
+// full cache verbatim when present.
+
+export const CODEX_FALLBACK_MODELS: readonly string[] = [
+  "gpt-5.4",
+  "gpt-5.5",
+  "o3",
+];
+
+export async function listCodexModels(): Promise<ModelInfo[]> {
+  const wrapper = env.codexWrapper ?? defaultCodexWrapperPath();
+  try {
+    const proc = Bun.spawn([wrapper, "--list-models"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const text = await new Response(proc.stdout as ReadableStream<Uint8Array>)
+      .text()
+      .catch(() => "");
+    const exitCode = await proc.exited;
+    if (exitCode !== 0) {
+      return codexFallback();
+    }
+    const ids = parseModelList(text);
+    if (ids.length === 0) return codexFallback();
+    return ids.map((id) => ({ id, source: "probe" }));
+  } catch {
+    return codexFallback();
+  }
+}
+
+function codexFallback(): ModelInfo[] {
+  return CODEX_FALLBACK_MODELS.map((id) => ({ id, source: "fallback" }));
 }
 
 // VIB-197 — Claude model list. The `claude` CLI has no `--list-models`

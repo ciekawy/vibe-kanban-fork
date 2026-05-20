@@ -75,9 +75,8 @@ function buildSpecs(): ExecutorSpec[] {
     },
     {
       name: 'codex',
-      // Pending VIB-195 — flip `supported: true` when the adapter lands.
       label: 'Codex',
-      supported: false,
+      supported: true,
       binary: 'codex',
       listModels: listCodexModels,
     },

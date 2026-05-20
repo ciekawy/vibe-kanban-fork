@@ -3,6 +3,7 @@ import { env } from './env.ts';
 import type { ExecutorName } from './executor-registry.ts';
 import { spawnAgy } from './spawn-agy.ts';
 import { spawnOpencode } from './spawn-opencode.ts';
+import { spawnCodex } from './spawn-codex.ts';
 
 export interface SpawnOpts {
   cwd: string;
@@ -83,8 +84,11 @@ export function spawnClaude(opts: SpawnOpts): SpawnHandle {
   if (executor === 'agy') {
     return spawnAgy(opts);
   }
-  if (env.executor === 'opencode') {
+  if (executor === 'opencode') {
     return spawnOpencode(opts);
+  }
+  if (executor === 'codex') {
+    return spawnCodex(opts);
   }
   return spawnRealClaude(opts);
 }
@@ -94,15 +98,15 @@ export function spawnClaude(opts: SpawnOpts): SpawnHandle {
 // real `claude` binary (which would be flaky in CI).
 export function buildClaudeArgv(opts: SpawnOpts): string[] {
   const args = [
-    '--print',
-    '--verbose',
-    '--output-format=stream-json',
-    '--input-format=stream-json',
-    '--include-partial-messages',
-    '--dangerously-skip-permissions',
+    "--print",
+    "--verbose",
+    "--output-format=stream-json",
+    "--input-format=stream-json",
+    "--include-partial-messages",
+    "--dangerously-skip-permissions",
   ];
   const model = opts.model ?? env.claudeModel;
-  if (model) args.push('--model', model);
+  if (model) args.push("--model", model);
   // VIB-114: `--effort <level>` lets the operator force higher reasoning
   // budget (e.g. `high` / `max`). Without it the CLI's per-model default
   // applies, which often skips thinking on trivial prompts.
@@ -111,11 +115,11 @@ export function buildClaudeArgv(opts: SpawnOpts): string[] {
   // for this turn even when `CLAUDE_EFFORT` is set.
   const effort =
     opts.effort !== undefined
-      ? opts.effort === 'off'
+      ? opts.effort === "off"
         ? undefined
         : opts.effort
       : env.claudeEffort;
-  if (effort) args.push('--effort', effort);
+  if (effort) args.push("--effort", effort);
   if (opts.sessionId) {
     // VIB-128: `--session-id <uuid>` initialises a NEW session with the
     // given UUID and persists it under `~/.claude/projects/<encoded-cwd>/
@@ -126,9 +130,9 @@ export function buildClaudeArgv(opts: SpawnOpts): string[] {
     // `Session.claudeInitialized` after the first spawn returns, so
     // this branch picks up automatically.
     if (opts.resume) {
-      args.push('--resume', opts.sessionId);
+      args.push("--resume", opts.sessionId);
     } else {
-      args.push('--session-id', opts.sessionId);
+      args.push("--session-id", opts.sessionId);
     }
   }
   return args;
@@ -148,7 +152,7 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   // Uses the already-built `argv` (which begins with `env.claudeBin`)
   // rather than a hardcoded `claude`, so an overridden `CLAUDE_BIN`
   // (e.g. `/usr/local/bin/claude-canary`) is faithfully reflected.
-  console.log(`[agent-shell] spawning: ${argv.join(' ')}`);
+  console.log(`[agent-shell] spawning: ${argv.join(" ")}`);
 
   // stderr is piped so the route layer can surface the tail in a
   // `RunError` payload on non-zero exit (STORY-02 Scenario 5). The pipe
@@ -157,9 +161,9 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   // stdout. The reader retains only the last `STDERR_TAIL_BYTES`.
   const proc = Bun.spawn([env.claudeBin, ...args], {
     cwd: opts.cwd,
-    stdin: 'pipe',
-    stdout: 'pipe',
-    stderr: 'pipe',
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
   });
 
   const stderrTail = startStderrDrain(
@@ -170,12 +174,12 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
   // close stdin so the CLI emits its result and exits.
   const userLine =
     JSON.stringify({
-      type: 'user',
+      type: "user",
       message: {
-        role: 'user',
-        content: [{ type: 'text', text: opts.prompt }],
+        role: "user",
+        content: [{ type: "text", text: opts.prompt }],
       },
-    }) + '\n';
+    }) + "\n";
   void (async () => {
     try {
       proc.stdin.write(userLine);
@@ -201,13 +205,13 @@ function spawnRealClaude(opts: SpawnOpts): SpawnHandle {
       if (killed) return;
       killed = true;
       try {
-        proc.kill('SIGTERM');
+        proc.kill("SIGTERM");
       } catch {
         /* already gone */
       }
       const t = setTimeout(() => {
         try {
-          proc.kill('SIGKILL');
+          proc.kill("SIGKILL");
         } catch {
           /* gone */
         }
@@ -237,7 +241,10 @@ function spawnFromFixture(path: string): SpawnHandle {
   const delayMs = env.mockDelayMs;
   let cancelled = false;
   let cancelSleep: (() => void) | undefined;
-  let exitedResolve!: (val: { code: number; signal?: NodeJS.Signals | null }) => void;
+  let exitedResolve!: (val: {
+    code: number;
+    signal?: NodeJS.Signals | null;
+  }) => void;
   const exited = new Promise<{ code: number; signal?: NodeJS.Signals | null }>(
     (r) => {
       exitedResolve = r;
@@ -299,8 +306,8 @@ function spawnFromFixture(path: string): SpawnHandle {
     exited,
     // Fixture mode argv — synthetic descriptor so the spawn-line log is
     // meaningful in both modes without exposing private internals.
-    argv: Object.freeze(['<fixture>', path]),
-    stderrTail: () => '',
+    argv: Object.freeze(["<fixture>", path]),
+    stderrTail: () => "",
     async cancel() {
       if (cancelled) return;
       cancelled = true;
@@ -373,7 +380,7 @@ function startStderrDrain(stream: ReadableStream<Uint8Array>): StderrTail {
   })();
   return {
     read() {
-      return new TextDecoder('utf-8', { fatal: false }).decode(ring);
+      return new TextDecoder("utf-8", { fatal: false }).decode(ring);
     },
   };
 }

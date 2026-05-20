@@ -1,7 +1,7 @@
-import { resolve } from 'node:path';
-import pkg from '../package.json' with { type: 'json' };
+import { resolve } from "node:path";
+import pkg from "../package.json" with { type: "json" };
 
-const repoRoot = resolve(import.meta.dir, '..');
+const repoRoot = resolve(import.meta.dir, "..");
 
 // Lazy-read process.env on each access so tests can override values via
 // `beforeEach` after the module has been imported.
@@ -13,11 +13,11 @@ export const env = {
     return Number(process.env.AGENT_SHELL_FRONTEND_PORT ?? 5180);
   },
   get host(): string {
-    return process.env.AGENT_SHELL_HOST ?? 'localhost';
+    return process.env.AGENT_SHELL_HOST ?? "localhost";
   },
   get sessionDir(): string {
     return (
-      process.env.AGENT_SHELL_SESSION_DIR ?? resolve(repoRoot, '.sessions')
+      process.env.AGENT_SHELL_SESSION_DIR ?? resolve(repoRoot, ".sessions")
     );
   },
   // VIB-137: optional second session directory pointing at a Vibe Kanban
@@ -29,7 +29,7 @@ export const env = {
   // (native-only behavior, identical to pre-VIB-137).
   get vkSessionDir(): string | undefined {
     const raw = process.env.AGENT_SHELL_VK_SESSION_DIR;
-    if (raw === undefined || raw === '') return undefined;
+    if (raw === undefined || raw === "") return undefined;
     return raw;
   },
   // VIB-185 — optional path to VK's SQLite database
@@ -45,9 +45,9 @@ export const env = {
     if (raw === undefined) {
       const dir = process.env.AGENT_SHELL_VK_SESSION_DIR;
       if (!dir) return undefined;
-      return resolve(dir, '..', 'db.v2.sqlite');
+      return resolve(dir, "..", "db.v2.sqlite");
     }
-    if (raw === '') return undefined;
+    if (raw === "") return undefined;
     return raw;
   },
   // VIB-174 — VK live co-drive. Base URL of the VK HTTP/WS API
@@ -59,9 +59,9 @@ export const env = {
   // surface as read-only history replay (VIB-159).
   get vkApiBase(): string | undefined {
     const raw = process.env.AGENT_SHELL_VK_API_BASE;
-    if (raw === undefined || raw === '') return undefined;
+    if (raw === undefined || raw === "") return undefined;
     // Strip trailing slash so callers can string-concat paths.
-    return raw.replace(/\/$/, '');
+    return raw.replace(/\/$/, "");
   },
   // VIB-174 — feature flag gate. Defaults off so a stray
   // `AGENT_SHELL_VK_API_BASE` doesn't silently flip a normal install
@@ -69,26 +69,24 @@ export const env = {
   // strings (`1`, `true`, `yes`).
   get vkLiveEnabled(): boolean {
     const raw = process.env.AGENT_SHELL_VK_LIVE_ENABLED;
-    if (raw === undefined || raw === '') return false;
-    return ['1', 'true', 'yes', 'on'].includes(raw.toLowerCase());
+    if (raw === undefined || raw === "") return false;
+    return ["1", "true", "yes", "on"].includes(raw.toLowerCase());
   },
   get claudeBin(): string {
-    return process.env.CLAUDE_BIN ?? 'claude';
+    return process.env.CLAUDE_BIN ?? "claude";
   },
-  // VIB-191 / VIB-196 — executor selector. `claude` (default) keeps the
-  // existing Claude Code path unchanged. `agy` swaps in the Antigravity
-  // CLI via `.holicode/scripts/agy-exec.sh` (VIB-191). `opencode` swaps
-  // in the sst/opencode CLI via `.holicode/scripts/opencode-exec.sh`
-  // (VIB-196). Unknown / empty values fall back to `claude` so a typo
-  // can't break the live deployment.
-  //
-  // Sibling VIB-195 (Codex adapter) will add `'codex'` to the same
-  // literal union at merge time. Coordinated at the env-var contract
-  // level — no overlap in dispatch cases.
-  get executor(): 'claude' | 'agy' | 'opencode' {
+  // VIB-191 / VIB-195 / VIB-196 — executor selector. `claude` (default)
+  // keeps the existing Claude Code path unchanged. `agy` swaps in the
+  // Antigravity CLI via `.holicode/scripts/agy-exec.sh`. `opencode` swaps
+  // in the sst/opencode CLI via `.holicode/scripts/opencode-exec.sh`.
+  // `codex` swaps in the OpenAI Codex CLI via
+  // `.holicode/scripts/codex-exec.sh`. Unknown / empty values fall back
+  // to `claude` so a typo can't break the live deployment.
+  get executor(): 'claude' | 'agy' | 'opencode' | 'codex' {
     const raw = (process.env.AGENT_SHELL_EXECUTOR ?? '').toLowerCase().trim();
     if (raw === 'agy') return 'agy';
     if (raw === 'opencode') return 'opencode';
+    if (raw === 'codex') return 'codex';
     return 'claude';
   },
   // VIB-191 — override path to the agy wrapper script. Defaults to the
@@ -96,7 +94,7 @@ export const env = {
   // Set to an absolute path for tests that need a stub.
   get agyWrapper(): string | undefined {
     const raw = process.env.AGY_WRAPPER;
-    if (raw === undefined || raw === '') return undefined;
+    if (raw === undefined || raw === "") return undefined;
     return raw;
   },
   // VIB-193 — override the agy "brain root" directory used by the
@@ -106,7 +104,7 @@ export const env = {
   // window + graceful-degradation paths.
   get agyBrainDir(): string | undefined {
     const raw = process.env.AGENT_SHELL_AGY_BRAIN_DIR;
-    if (raw === undefined || raw === '') return undefined;
+    if (raw === undefined || raw === "") return undefined;
     return raw;
   },
   // VIB-196 — override path to the opencode wrapper script. Defaults
@@ -144,12 +142,44 @@ export const env = {
   // fallback path without waiting the full default.
   get agyDiscoveryTimeoutMs(): number | undefined {
     const raw = process.env.AGENT_SHELL_AGY_DISCOVERY_TIMEOUT_MS;
-    if (raw === undefined || raw === '') return undefined;
+    if (raw === undefined || raw === "") return undefined;
     const n = Number(raw);
     return Number.isFinite(n) && n >= 0 ? n : undefined;
   },
   get claudeModel(): string | undefined {
     return process.env.CLAUDE_MODEL;
+  },
+  // VIB-195 — override path to the codex wrapper script. Defaults to the
+  // repo-relative `.holicode/scripts/codex-exec.sh` (resolved in
+  // `spawn-codex.ts`). Set to an absolute path for tests that need a stub.
+  get codexWrapper(): string | undefined {
+    const raw = process.env.CODEX_WRAPPER;
+    if (raw === undefined || raw === "") return undefined;
+    return raw;
+  },
+  // VIB-195 — default model id for codex. When unset, the wrapper omits
+  // `-m` and codex reads its own default from `~/.codex/config.toml`.
+  get codexModel(): string | undefined {
+    const raw = process.env.CODEX_MODEL;
+    if (raw === undefined || raw === "") return undefined;
+    return raw;
+  },
+  // VIB-195 — reasoning effort for codex (`minimal | low | medium | high
+  // | xhigh`). Same `off` sentinel as `claudeEffort`. Unknown values are
+  // passed through verbatim — codex surfaces its own error via stderr
+  // (deliberate: don't silently drop typos).
+  get codexEffort(): string | undefined {
+    const raw = process.env.CODEX_EFFORT;
+    if (raw === undefined || raw === "") return undefined;
+    return raw;
+  },
+  // VIB-195 — sandbox mode for codex (`read-only | workspace-write |
+  // danger-full-access`). Defaults to `workspace-write` in the wrapper
+  // when unset.
+  get codexSandbox(): string | undefined {
+    const raw = process.env.CODEX_SANDBOX;
+    if (raw === undefined || raw === "") return undefined;
+    return raw;
   },
   // VIB-114: opt-in `--effort <level>` passthrough for the spawned `claude`
   // CLI. Whether the model emits `thinking` content blocks is a function of
@@ -166,7 +196,7 @@ export const env = {
   // default beats failing the run.
   get claudeEffort(): string | undefined {
     const raw = process.env.CLAUDE_EFFORT;
-    if (raw === undefined || raw === '') return undefined;
+    if (raw === undefined || raw === "") return undefined;
     if (CLAUDE_EFFORT_VALUES.has(raw)) return raw;
     warnInvalidClaudeEffort(raw);
     return undefined;
@@ -180,7 +210,7 @@ export const env = {
   // E2E variant has a real mid-stream window to issue `POST /cancel`.
   get mockDelayMs(): number {
     const raw = process.env.AGENT_SHELL_MOCK_DELAY_MS;
-    if (raw === undefined || raw === '') return 0;
+    if (raw === undefined || raw === "") return 0;
     const n = Number(raw);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   },
@@ -191,13 +221,7 @@ export const env = {
 
 // Allowed `claude --effort` values per the VIB-114 issue body. Kept module-
 // local so the getter validation and the env unit tests share one source.
-const CLAUDE_EFFORT_VALUES = new Set([
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+const CLAUDE_EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 // Memoised so a misconfigured CLAUDE_EFFORT only logs once per value per
 // process — `env.claudeEffort` is read on every spawn, and we don't want a
@@ -206,7 +230,7 @@ const warnedClaudeEffortValues = new Set<string>();
 function warnInvalidClaudeEffort(value: string): void {
   if (warnedClaudeEffortValues.has(value)) return;
   warnedClaudeEffortValues.add(value);
-  const allowed = [...CLAUDE_EFFORT_VALUES].join(' | ');
+  const allowed = [...CLAUDE_EFFORT_VALUES].join(" | ");
   console.warn(
     `[agent-shell] CLAUDE_EFFORT=${JSON.stringify(value)} is not one of {${allowed}}; ignoring and falling back to the CLI default.`,
   );

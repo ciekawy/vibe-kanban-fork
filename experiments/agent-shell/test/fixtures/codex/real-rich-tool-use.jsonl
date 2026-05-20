@@ -1,0 +1,14 @@
+{"type":"thread.started","thread_id":"019e46a8-9dbd-7712-814c-4d4eeddf71c1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’m going to inspect the current directory with a shell command, read `sample.txt`, and then create `summary.md` based on its contents."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc 'ls -la'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc 'ls -la'","aggregated_output":"total 32\ndrwxr-xr-x 2 coder coder  4096 May 20 18:31 .\ndrwxrwxrwt 1 root  root  12288 May 20 18:32 ..\n-rw-r--r-- 1 coder coder   320 May 20 18:32 codex-events.jsonl\n-rw-r--r-- 1 coder coder   390 May 20 18:31 codex-stderr.log\n-rw-r--r-- 1 coder coder     6 May 20 18:31 sample.txt\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'cat sample.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'cat sample.txt'","aggregated_output":"hello\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"/bin/bash -lc pwd","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"/bin/bash -lc pwd","aggregated_output":"/tmp/codex-probe-2\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"I’ve confirmed the directory contents and `sample.txt` contains `hello`. Next I’m writing `summary.md` with a concise summary of that file."}}
+{"type":"item.started","item":{"id":"item_5","type":"file_change","changes":[{"path":"/tmp/codex-probe-2/summary.md","kind":"add"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_5","type":"file_change","changes":[{"path":"/tmp/codex-probe-2/summary.md","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_6","type":"agent_message","text":"Used real shell commands in `/tmp/codex-probe-2`:\n\n- `ls -la` showed: `codex-events.jsonl`, `codex-stderr.log`, `sample.txt`\n- `cat sample.txt` returned: `hello`\n\nThen I created [summary.md](/tmp/codex-probe-2/summary.md:1) with a short summary of `sample.txt`."}}
+{"type":"turn.completed","usage":{"input_tokens":49785,"cached_input_tokens":28800,"output_tokens":494,"reasoning_output_tokens":126}}

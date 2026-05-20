@@ -4,11 +4,12 @@
 // transcriptTail discovery loop (stub FS dir-creator with controllable
 // timing), the parser → events mapping for agy, and `mergeSources`.
 
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  __resetClaimedDirsForTests,
   blockStopLine,
   chunkText,
   jsonl,
@@ -216,6 +217,24 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     expect(state.textBlockOpened).toBe(false);
   });
 
+  it('emits NOTHING for a PLANNER_RESPONSE with only tool_calls (no thinking, no content) — round-1 fix', () => {
+    // Without this guard, message_start lands with no following delta,
+    // emittedAny stays false, and synthesiseStream double-emits via the
+    // fallback branch. Round-1 review finding #1 corollary.
+    const line = JSON.stringify({
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      tool_calls: [{ name: 'list_dir', args: {} }],
+    });
+    const parse = makeAgyLineParser();
+    const state = baseState();
+    const events = [...parse(line, state)];
+    expect(events.length).toBe(0);
+    expect(state.messageStarted).toBe(false);
+    expect(state.emittedAny).toBe(false);
+  });
+
   it('subsequent visible-content steps reuse the open text block (no second content_block_start)', () => {
     const parse = makeAgyLineParser();
     const state = baseState();
@@ -261,6 +280,12 @@ describe('transcriptTailSource — discovery', () => {
   });
   afterAll(async () => {
     if (scratch) await rm(scratch, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    __resetClaimedDirsForTests();
+  });
+  afterEach(() => {
+    __resetClaimedDirsForTests();
   });
 
   async function makeStubDirAt(delayMs: number, content: string): Promise<{ dir: string; finished: Promise<void> }> {
@@ -367,13 +392,15 @@ describe('transcriptTailSource — discovery', () => {
     expect(chunks.length).toBe(0);
   });
 
-  it('PARALLEL invocations bind to their own dirs (pre-snapshot isolation)', async () => {
-    // Both adapters pre-snapshot the SAME scratch dir. Two new dirs land
-    // close together. Each adapter should pick the dir closest to ITS OWN
-    // startedAt.
-    // Pre-existing dirs from earlier sub-tests are part of the
-    // preSnapshot — both adapters share them.
+  it('PARALLEL invocations bind to their OWN dirs — verified by onDirDiscovered (round-1 fix)', async () => {
+    // Round-1 review finding #2: prior impl allowed adapter B to bind
+    // to adapter A's dir whenever B's own dir hadn't appeared yet. The
+    // fix (ctime>=startedAt filter + in-process claimed-set) means
+    // each adapter MUST end up on a distinct dir.
     const fixture = await Bun.file(join(import.meta.dir, 'fixtures/agy/fibonacci-thinking.transcript.jsonl')).text();
+
+    let dirA: string | null = null;
+    let dirB: string | null = null;
 
     const startedAtA = Date.now();
     const a = await makeStubDirAt(200, fixture);
@@ -386,6 +413,9 @@ describe('transcriptTailSource — discovery', () => {
       messageId: 'agy-A',
       discoveryTimeoutMs: 3000,
       pollIntervalMs: 50,
+      onDirDiscovered: (dir) => {
+        dirA = dir;
+      },
     });
     await new Promise((r) => setTimeout(r, 50));
     const startedAtB = Date.now();
@@ -399,12 +429,72 @@ describe('transcriptTailSource — discovery', () => {
       messageId: 'agy-B',
       discoveryTimeoutMs: 3000,
       pollIntervalMs: 50,
+      onDirDiscovered: (dir) => {
+        dirB = dir;
+      },
     });
     const [chunksA, chunksB] = await Promise.all([collect(srcA.stream), collect(srcB.stream)]);
-    // Both bound and emitted events (no adapter saw the OTHER's dir as
-    // the only candidate and failed).
     expect(chunksA.length).toBeGreaterThan(0);
     expect(chunksB.length).toBeGreaterThan(0);
+    // Round-1 fix verification: each source bound to a distinct dir.
+    expect(dirA).not.toBeNull();
+    expect(dirB).not.toBeNull();
+    expect(dirA).not.toBe(dirB);
+  });
+
+  it('claimed-set prevents adapter B from binding to adapter A’s already-claimed dir (round-1 fix)', async () => {
+    // Scenario: adapter A spawns, dir A appears, A claims it. Adapter
+    // B spawns 50 ms later; its pre-snapshot does NOT include dirA
+    // (created just after B's snapshot races with A's claim). Without
+    // the claimed-set, B would see dirA as the only candidate (ctime
+    // passes B's startedAt filter — dirA.ctime > B.startedAt) and
+    // bind to it. With the claimed-set, B's filter excludes dirA and
+    // B's discovery times out cleanly, falling through to the host's
+    // fallback path.
+    const fixture = await Bun.file(join(import.meta.dir, 'fixtures/agy/fibonacci-thinking.transcript.jsonl')).text();
+
+    let aDir: string | null = null;
+    const startedAtA = Date.now();
+    const a = await makeStubDirAt(80, fixture);
+    const srcA = transcriptTailSource({
+      brainRoot: scratch,
+      startedAt: startedAtA,
+      transcriptRelPath: AGY_TRANSCRIPT_REL_PATH,
+      parseLine: makeAgyLineParser(),
+      exited: a.finished.then(() => 0),
+      messageId: 'agy-A',
+      discoveryTimeoutMs: 2000,
+      pollIntervalMs: 50,
+      onDirDiscovered: (dir) => {
+        aDir = dir;
+      },
+    });
+    // Drain A first so the claimed-set is populated.
+    const chunksA = await collect(srcA.stream);
+    expect(chunksA.length).toBeGreaterThan(0);
+    expect(aDir).not.toBeNull();
+
+    // Now spawn B with no own dir creation. B should not bind to A's
+    // dir (claimed-set blocks it) and discover nothing within the
+    // timeout, then close empty so the host can fall back.
+    let bDir: string | null = null;
+    const startedAtB = Date.now();
+    const srcB = transcriptTailSource({
+      brainRoot: scratch,
+      startedAt: startedAtB,
+      transcriptRelPath: AGY_TRANSCRIPT_REL_PATH,
+      parseLine: makeAgyLineParser(),
+      exited: new Promise<number>((r) => setTimeout(() => r(0), 400)),
+      messageId: 'agy-B',
+      discoveryTimeoutMs: 300,
+      pollIntervalMs: 50,
+      onDirDiscovered: (dir) => {
+        bDir = dir;
+      },
+    });
+    const chunksB = await collect(srcB.stream);
+    expect(chunksB.length).toBe(0);
+    expect(bDir).toBeNull();
   });
 });
 

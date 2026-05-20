@@ -138,10 +138,21 @@ function* parseAgyLineImpl(
   // probes; if it ever appears, skip it until DONE arrives.
   if (parsed.status !== 'DONE') return;
 
-  // Lazy-open the host message on the first emission for this turn. The
-  // emitter (agui.ts) needs a `TextMessageStart` before any thinking
-  // delta can attach (the `Custom{thinking}` event references the host
-  // messageId via `value.messageId`).
+  const hasThinking = typeof parsed.thinking === 'string' && parsed.thinking.length > 0;
+  const hasContent = typeof parsed.content === 'string' && parsed.content.length > 0;
+  // Tool-dispatch-only steps (PLANNER_RESPONSE with tool_calls but no
+  // thinking/content text) produce no visible output today. Skip the
+  // line entirely so the host message stays unopened — otherwise we'd
+  // emit message_start with no following delta, leaving emittedAny
+  // pointing at an "empty" message that synthesiseStream then
+  // double-emits via fallback. NOTE(vib-193-followup-5) is the proper
+  // tool-call surfacing follow-up.
+  if (!hasThinking && !hasContent) return;
+
+  // Lazy-open the host message on the first delta-producing line of the
+  // turn. The emitter (agui.ts) needs a `TextMessageStart` before any
+  // thinking delta can attach (the `Custom{thinking}` event references
+  // the host messageId via `value.messageId`).
   if (!state.messageStarted) {
     yield messageStartLine(state.messageId);
     state.messageStarted = true;
@@ -153,20 +164,20 @@ function* parseAgyLineImpl(
   // approximation of true per-token streaming. When agy exposes an
   // SSE feed or a file-token-stream (the way Gemini's HTTPS API does
   // via VIB-192), swap chunkText() output for actual token deltas.
-  if (typeof parsed.thinking === 'string' && parsed.thinking.length > 0) {
-    for (const slice of chunkText(parsed.thinking)) {
+  if (hasThinking) {
+    for (const slice of chunkText(parsed.thinking!)) {
       if (slice.length === 0) continue;
       yield thinkingDeltaLine(slice);
       state.emittedAny = true;
     }
   }
 
-  if (typeof parsed.content === 'string' && parsed.content.length > 0) {
+  if (hasContent) {
     if (!state.textBlockOpened) {
       yield textBlockStartLine(0);
       state.textBlockOpened = true;
     }
-    for (const slice of chunkText(parsed.content)) {
+    for (const slice of chunkText(parsed.content!)) {
       if (slice.length === 0) continue;
       yield textDeltaLine(slice);
       state.emittedAny = true;

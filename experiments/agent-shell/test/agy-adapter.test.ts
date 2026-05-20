@@ -19,10 +19,12 @@ import {
 } from '../server/executor-models.ts';
 import { synthesiseAguiStream, synthesiseStream } from '../server/spawn-agy.ts';
 import { AGY_TRANSCRIPT_REL_PATH } from '../server/agy-transcript.ts';
+import { __resetClaimedDirsForTests } from '../server/event-sources.ts';
 
 afterEach(() => {
   delete process.env.AGY_WRAPPER;
   delete process.env.AGENT_SHELL_AGY_DISCOVERY_TIMEOUT_MS;
+  __resetClaimedDirsForTests();
 });
 
 function writeStub(script: string): string {
@@ -371,6 +373,22 @@ describe('VIB-193 synthesiseStream — transcript-tail happy path', () => {
       expect(types).toContain('content_block_stop');
       expect(types).toContain('message_stop');
       expect(types[types.length - 1]).toBe('result/success');
+      // Round-1 fix verification: when the transcript path delivered,
+      // synthesiseStream MUST NOT also emit the fallback message.
+      // Exactly one assistant message must appear on the wire — the
+      // tighter assertion catches the shared-state bug surfaced by
+      // CODEX review round 1.
+      const messageStarts = types.filter((t) => t === 'message_start').length;
+      const messageStops = types.filter((t) => t === 'message_stop').length;
+      expect(messageStarts).toBe(1);
+      expect(messageStops).toBe(1);
+      // And no spurious empty-text_delta from the fallback branch:
+      const emptyTextDeltas = events.filter(
+        (e) =>
+          (e as { event?: { delta?: { type?: string; text?: string } } }).event?.delta?.type === 'text_delta' &&
+          (e as { event: { delta: { text: string } } }).event.delta.text === '',
+      ).length;
+      expect(emptyTextDeltas).toBe(0);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

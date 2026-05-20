@@ -233,6 +233,12 @@ export interface TranscriptTailOpts {
   /** Stable host message id (`agy-<uuid>` / `cline-<uuid>` / etc.).
    *  Passed into `ParseState.messageId`. */
   messageId: string;
+  /** Optional pre-allocated `ParseState`. When provided, the source
+   *  mutates this object's `messageStarted` / `textBlockOpened` /
+   *  `emittedAny` flags as it emits events — letting the host adapter
+   *  observe what was emitted after the stream closes (VIB-193
+   *  round-1 review fix). When absent, the source allocates its own. */
+  state?: ParseState;
   /** Discovery timeout in ms. After this, the source closes with no
    *  emitted lines so the caller can fall back. */
   discoveryTimeoutMs?: number;
@@ -252,16 +258,54 @@ export interface TranscriptTailOpts {
   onDirDiscovered?: (dir: string) => void;
 }
 
+// Clock-skew tolerance for the `ctime >= startedAt` candidate filter.
+// On a local filesystem this is ~ms; allow 200 ms for headroom on
+// networked / sandboxed FS where the kernel's clock and the JS time
+// can drift slightly. Generous enough to absorb noise; small enough
+// that a sibling adapter that started a noticeable interval earlier
+// still gets correctly excluded.
+const CLOCK_SKEW_MS = 200;
+
+// Process-local "claimed dirs" tracking — once a `transcriptTailSource`
+// picks a dir, no other source in the same process binds to it. Scoped
+// per `brainRoot` so tests with separate scratch dirs don't share state.
+// VIB-193 round-1 review finding #2 fix: the prior closest-ctime tie-
+// break alone was insufficient against the case where adapter B's own
+// dir hadn't appeared yet but adapter A's had — both would pick A's.
+//
+// NOTE(vib-193-followup-3): this in-process map is fine on a single
+// backend instance; for multi-process safety (two backend instances on
+// the same host both running agy) the lock-file / invocation-id
+// correlation in the spike doc §4 is still the proper fix.
+const claimedDirsByRoot = new Map<string, Set<string>>();
+
+function claimedSetFor(root: string): Set<string> {
+  let set = claimedDirsByRoot.get(root);
+  if (!set) {
+    set = new Set<string>();
+    claimedDirsByRoot.set(root, set);
+  }
+  return set;
+}
+
+/** Test-only — reset the process-local claimed-dirs state. The parallel-
+ *  invocation tests pin tight assertions to the dir each adapter chose;
+ *  state from a prior test would otherwise leak in. */
+export function __resetClaimedDirsForTests(): void {
+  claimedDirsByRoot.clear();
+}
+
 /** Default discovery: pre-snapshot the root at construction time, then
- *  poll for new dirs whose `ctime` is at or after `startedAt`. Tie-break
- *  by closest-ctime, then lexicographic name so two adapters racing on
- *  the same exact ctime never both bind to the same dir.
+ *  poll for new dirs. Filter candidates by `ctime >= startedAt - skew`
+ *  AND skip dirs already claimed by a sibling source in the same
+ *  process — so two adapters that race on the same host never both
+ *  bind to the same dir. Tie-break by closest-ctime, then lex name.
  *
- *  NOTE(vib-193-followup-3): the closest-ctime + lex-name tie-break is a
- *  heuristic. A future iteration should use a lock-file (`.holicode/agy-
- *  invocations/<startedAt>.lock` claimed via atomic create) or an
- *  invocation-id passed to the CLI so adapters never have to guess which
- *  dir is theirs.
+ *  NOTE(vib-193-followup-3): the closest-ctime + lex-name tie-break +
+ *  in-process claimed-set is a heuristic that handles same-process
+ *  parallel invocations. A multi-process fix (two backend instances on
+ *  the same host) needs the lock-file / invocation-id correlation in
+ *  the spike doc §4 — leave that for the follow-up.
  */
 async function locateDirByPolling(
   root: string,
@@ -271,6 +315,7 @@ async function locateDirByPolling(
   pollIntervalMs: number,
   isCancelled?: () => boolean,
 ): Promise<string | null> {
+  const claimed = claimedSetFor(root);
   while (Date.now() < deadline) {
     if (isCancelled?.()) return null;
     let dirs: string[];
@@ -281,7 +326,9 @@ async function locateDirByPolling(
       // discovery-failure and let the caller fall back.
       return null;
     }
-    const candidates = dirs.filter((d) => !preSnapshot.has(d));
+    const candidates = dirs.filter(
+      (d) => !preSnapshot.has(d) && !claimed.has(d),
+    );
     if (candidates.length > 0) {
       const stamped = await Promise.all(
         candidates.map(async (name) => {
@@ -293,14 +340,36 @@ async function locateDirByPolling(
           }
         }),
       );
-      const viable = stamped.filter((c): c is { name: string; path: string; ctimeMs: number } => c !== null);
+      // Require the candidate's ctime to be at or after our own
+      // `startedAt` (minus a small clock-skew tolerance). Without this
+      // a candidate that an earlier sibling adapter spawned (now in
+      // its preSnapshot but not in ours) could be picked up — the
+      // claimed-set closes that gap inside one process, the ctime
+      // filter closes it across cold-start replays.
+      const viable = stamped.filter(
+        (c): c is { name: string; path: string; ctimeMs: number } =>
+          c !== null && c.ctimeMs >= startedAt - CLOCK_SKEW_MS,
+      );
       if (viable.length > 0) {
         viable.sort(
           (a, b) =>
             Math.abs(a.ctimeMs - startedAt) - Math.abs(b.ctimeMs - startedAt) ||
             a.name.localeCompare(b.name),
         );
-        return viable[0]!.path;
+        // Walk candidates in priority order, skipping any that another
+        // adapter has claimed between our `readdir` and now. The
+        // claim-then-return below is synchronous, so two adapters
+        // racing on the same first-priority dir will deterministically
+        // pick distinct slots. Set.add() is atomic relative to other
+        // ticks; the for-loop runs without awaits so no other tick
+        // interleaves between the `has()` check and the `add()` claim.
+        for (const cand of viable) {
+          if (claimed.has(cand.name)) continue;
+          claimed.add(cand.name);
+          return cand.path;
+        }
+        // All viable candidates were claimed between our readdir + stat
+        // and now — keep polling so we wait for ours to appear.
       }
     }
     await sleep(pollIntervalMs);
@@ -355,7 +424,11 @@ export function transcriptTailSource(opts: TranscriptTailOpts): EventSource {
     opts.onDirDiscovered?.(dir);
 
     const transcriptPath = join(dir, opts.transcriptRelPath);
-    const state: ParseState = {
+    // Round-1 review finding #1 fix: when the host adapter passed in a
+    // pre-allocated `state`, mutate THAT one so the adapter can observe
+    // `state.emittedAny` after the stream closes. Without this, the host
+    // sees a pristine `false` and double-emits via its fallback branch.
+    const state: ParseState = opts.state ?? {
       messageId: opts.messageId,
       messageStarted: false,
       textBlockOpened: false,

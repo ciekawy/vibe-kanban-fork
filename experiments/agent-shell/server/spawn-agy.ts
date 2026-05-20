@@ -187,6 +187,10 @@ export async function* synthesiseStream(input: {
   };
 
   // ── Try the transcript-tail path ──────────────────────────────────
+  // Round-1 review fix: pass our own `state` into the source so we can
+  // observe `state.emittedAny` after the stream closes. Without this,
+  // the tail mutates its own internal state and we double-emit via the
+  // fallback branch on every successful transcript-tail turn.
   const tail: EventSource = transcriptTailSource({
     brainRoot: input.brainRoot,
     startedAt: input.startedAt,
@@ -195,6 +199,7 @@ export async function* synthesiseStream(input: {
     exited: input.exited,
     isCancelled: input.isCancelled,
     messageId: input.messageId,
+    state,
     discoveryTimeoutMs: env.agyDiscoveryTimeoutMs,
     onDirDiscovered: (dir) => {
       console.log(`[agent-shell] agy transcript dir discovered: ${dir}`);

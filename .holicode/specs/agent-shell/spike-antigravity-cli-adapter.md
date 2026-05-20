@@ -313,30 +313,38 @@ curl -s "http://localhost:5681/api/sessions/<id>"
 cat .sessions/<id>.jsonl
 ```
 
-Actual JSONL trace captured (verbatim, ~15 entries; reformatted for legibility):
+Actual JSONL trace captured post-round-1-fix (verbatim, 19 entries; reformatted for legibility). Note the partial-mode chunked shape introduced by the round-1 review fix #2 — `stream_event` records bracket the response so no single JSONL line can exceed `parser.ts:MAX_LINE_BYTES`:
 
 ```jsonc
-{kind:"session_started", cwd:"/tmp/agy-smoke-cwd", id:"3c157f92-…"}
-{kind:"turn_started",    runId:"turn-70969f41-…", text:"reply with exactly the word OK"}
-{kind:"agui_event", event:{type:"RunStarted",      threadId:"3c157f92-…", runId:"turn-…"}}
-{kind:"agui_event", event:{type:"TextMessageStart",messageId:"u-…",       role:"user"}}
-{kind:"agui_event", event:{type:"TextMessageContent",messageId:"u-…",     delta:"reply with…"}}
-{kind:"agui_event", event:{type:"TextMessageEnd",  messageId:"u-…"}}
+{kind:"session_started", cwd:"/tmp/agy-smoke-cwd-r2", id:"4ce5bad5-…"}
+{kind:"turn_started",    runId:"turn-e31782b0-…", text:"reply with exactly the word OK"}
+{kind:"agui_event", event:{type:"RunStarted",       threadId:"4ce5bad5-…", runId:"turn-…"}}
+{kind:"agui_event", event:{type:"TextMessageStart", messageId:"u-…",       role:"user"}}
+{kind:"agui_event", event:{type:"TextMessageContent",messageId:"u-…",      delta:"reply with…"}}
+{kind:"agui_event", event:{type:"TextMessageEnd",   messageId:"u-…"}}
 {kind:"spawn",      runId:"turn-…",
-                    argv:[".holicode/scripts/agy-exec.sh","--prompt","…","--cwd","/tmp/agy-smoke-cwd"],
+                    argv:[".holicode/scripts/agy-exec.sh","--prompt","…","--cwd","/tmp/agy-smoke-cwd-r2"],
                     resume:false}
-{kind:"cli_line",   line:{type:"assistant", message:{id:"agy-d0186c96-…",
-                          content:[{type:"text", text:"OK\n"}]}}}
-{kind:"agui_event", event:{type:"TextMessageStart",  messageId:"agy-d0186c96-…", role:"assistant"}}
-{kind:"agui_event", event:{type:"TextMessageContent",messageId:"agy-d0186c96-…", delta:"OK\n"}}
-{kind:"agui_event", event:{type:"TextMessageEnd",    messageId:"agy-d0186c96-…"}}
-{kind:"cli_line",   line:{type:"result", subtype:"success", result:"OK\n"}}
+{kind:"cli_line",   line:{type:"stream_event", event:{type:"message_start",
+                          message:{id:"agy-414059d7-…"}}}}
+{kind:"cli_line",   line:{type:"stream_event", event:{type:"content_block_start",
+                          index:0, content_block:{type:"text"}}}}
+{kind:"agui_event", event:{type:"TextMessageStart",  messageId:"agy-414059d7-…", role:"assistant"}}
+{kind:"cli_line",   line:{type:"stream_event", event:{type:"content_block_delta",
+                          index:0, delta:{type:"text_delta", text:"OK\n"}}}}
+{kind:"agui_event", event:{type:"TextMessageContent",messageId:"agy-414059d7-…", delta:"OK\n"}}
+{kind:"cli_line",   line:{type:"stream_event", event:{type:"content_block_stop", index:0}}}
+{kind:"cli_line",   line:{type:"stream_event", event:{type:"message_stop"}}}
+{kind:"agui_event", event:{type:"TextMessageEnd",    messageId:"agy-414059d7-…"}}
+{kind:"cli_line",   line:{type:"result", subtype:"success"}}        // no `result:text` body
 {kind:"agui_event", event:{type:"RunFinished", runId:"turn-…", outcome:{type:"success"}}}
 {kind:"turn_ended", runId:"turn-…", status:"ready"}
 {kind:"turn_summary", runId:"turn-…", had_thinking:false, had_tool_calls:false, output_text_chars:3}
 ```
 
-**Wall clock**: session_started → turn_summary = 6.6s, of which ~6.5s is the agy print round-trip itself.
+**Wall clock**: session_started → turn_summary = 5.1s, of which ~5.0s is the agy print round-trip itself.
+
+A long response (e.g. a 24 MiB text body — covered by the regression test in §6.7) would produce additional `content_block_delta` `cli_line`/`agui_event` pairs between `content_block_start` and `content_block_stop` (one delta pair per `MAX_DELTA_CHARS` slice). The shape of every other entry stays identical.
 
 A browser screenshot is intentionally **not** included — the Coder workspace is headless. The JSONL above is the equivalent forensic evidence: every AG-UI event the frontend would render from the SSE channel is in the log. The reducer would render this as one user bubble ("reply with exactly the word OK") followed by one assistant bubble ("OK"), exactly as it would for Claude Code.
 
@@ -346,8 +354,8 @@ Sanity check — the original `claude` flow is **unchanged**:
 
 - `spawnClaude()` continues to call `spawnRealClaude()` when `env.executor !== 'agy'`.
 - `AGENT_SHELL_MOCK_FIXTURE` short-circuits both paths (test compatibility).
-- All 284 pre-existing unit tests still pass; the 2 `sse.test.ts` failures were present on `vk/0b23-vib-191-antigrav` before any of this work landed (confirmed by re-running the suite with my changes stashed).
-- 14 new unit tests in `test/agy-adapter.test.ts` (parseModelList, listAgyModels fallback paths, synthesiseAguiStream).
+- All pre-existing unit tests still pass; the 2 `sse.test.ts` failures were present on `vk/0b23-vib-191-antigrav` before any of this work landed (confirmed by re-running the suite with my changes stashed). Full suite: 289 / 291.
+- 19 unit tests in `test/agy-adapter.test.ts`: parseModelList variants, 5 listAgyModels paths (probe-success / non-zero-exit / empty-stdout / missing-wrapper / real-wrapper-end-to-end), synthesiseAguiStream branches (success / non-zero-error / synthetic-stderr-tail / empty-stdout-uniform-shape / cancel-suppression / cancel-false-passthrough / 24 MiB chunked size cap).
 
 ---
 
@@ -356,10 +364,10 @@ Sanity check — the original `claude` flow is **unchanged**:
 - **Conversation resume**: `--conversation <id>` is supported by the wrapper but unmapped to the HoliChat session UUID. Currently every turn is a fresh agy session.
 - **Tool-call surfacing**: agy 1.0.0 doesn't expose tool calls headlessly. Even if the model invokes tools internally, we see only the final text.
 - **Thinking blocks / reasoning effort**: no agy equivalent.
-- **Streaming**: agy buffers; we synthesise a single chunk.
+- **Live streaming from `agy`**: `agy --print` is itself non-streaming — it buffers the full model response and prints on exit. The adapter therefore reads the full text first, THEN synthesises partial-mode `stream_event` records (`content_block_delta` × N) so the UI sees a progressive reveal of the response. This is "synthetic streaming over a buffered source" — the user-visible streaming is real, but it doesn't represent the model's actual generation rhythm. True live streaming will require `agy` to expose a JSON / SSE output flag upstream.
 - **Model picker UI**: `listAgyModels()` exists in the backend but no UI wires it yet. Web `App.tsx` still has the hardcoded Claude `MODEL_OPTIONS` array — refactoring it to consume `listExecutorModels(executor)` from the backend is the natural follow-up (see §8).
 - **MCP passthrough**: blocked on upstream agy surface.
-- **Cancel-mid-turn parity**: our cancel sends SIGTERM, agy exits; the synthetic-stream's stdout reader gracefully ends. Not exercised by an automated test in this PoC.
+- **Cancel-mid-turn parity (real CLI)**: a unit-level regression test asserts that `synthesiseAguiStream` suppresses all terminal output when `isCancelled()` is true (the round-1 fix #1). A full route-level cancel spec against the live agy binary (analogous to `test/e2e/real-claude/cancel-mid-turn.spec.ts`) is deferred to a follow-up — exercised at the synth layer here, not at the SSE layer.
 
 ---
 

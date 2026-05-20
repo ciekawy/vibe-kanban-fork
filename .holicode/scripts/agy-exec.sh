@@ -118,11 +118,19 @@ if [[ $LIST_MODELS -eq 1 ]]; then
     printf '%s\n' "$probe_out"
     exit 0
   fi
-  # Fallback path — print the hardcoded list.
-  for m in "${DEFAULT_MODEL_FALLBACK[@]}"; do
-    printf '%s\n' "$m"
-  done
-  exit 0
+  # Probe failed. VIB-191 round-1 review finding #3: signal fallback via
+  # non-zero exit so the backend's `listAgyModels()` can tag the resulting
+  # hardcoded list as `source: 'fallback'`. The wrapper deliberately does
+  # NOT print to stdout in this branch — the backend reads stdout as the
+  # canonical model list, and an empty stdout + non-zero exit is the
+  # unambiguous "no headless surface" signal. The hardcoded fallback list
+  # lives in `executor-models.ts:AGY_FALLBACK_MODELS` (single source of
+  # truth); the `DEFAULT_MODEL_FALLBACK` array in this wrapper is kept only
+  # for CLI ergonomics (operators running the wrapper directly with
+  # `--list-models` may still want to see the fallback list).
+  log "no headless model surface in agy 1.0.0 — signalling fallback via exit 3"
+  log "  (operator-visible fallback list: ${DEFAULT_MODEL_FALLBACK[*]})"
+  exit 3
 fi
 
 # ---------- default (print) mode ----------

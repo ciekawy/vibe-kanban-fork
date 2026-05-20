@@ -1,5 +1,6 @@
 import type { Subprocess } from 'bun';
 import { env } from './env.ts';
+import { spawnAgy } from './spawn-agy.ts';
 
 export interface SpawnOpts {
   cwd: string;
@@ -56,8 +57,17 @@ const KILL_GRACE_MS = 2000;
 const STDERR_TAIL_BYTES = 8 * 1024;
 
 export function spawnClaude(opts: SpawnOpts): SpawnHandle {
+  // VIB-191 — fixture path wins for offline test compatibility (fixtures
+  // are claude stream-json shaped today). For real spawns, dispatch on
+  // the executor selector: `agy` → Antigravity CLI adapter; anything else
+  // (default `claude`) → the existing real-Claude spawn. The function
+  // name stays `spawnClaude` for caller compatibility (`routes.ts` and
+  // tests import it); the dispatch happens inside.
   if (env.mockFixture) {
     return spawnFromFixture(env.mockFixture);
+  }
+  if (env.executor === 'agy') {
+    return spawnAgy(opts);
   }
   return spawnRealClaude(opts);
 }

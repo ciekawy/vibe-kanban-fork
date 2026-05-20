@@ -32,6 +32,12 @@ discord-*.token
 .holicode/data/*-discord-export*/
 out/discord/
 
+# Antigravity CLI (VIB-191) — `agy --print` materialises a local
+# `.antigravitycli/` directory containing symlinks to per-project state
+# under `~/.gemini/config/projects/<uuid>.json`. Contents are user-account
+# scoped (credentials/config); never commit.
+.antigravitycli/
+
 # IDE
 .vscode/
 .idea/

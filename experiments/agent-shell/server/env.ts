@@ -75,6 +75,22 @@ export const env = {
   get claudeBin(): string {
     return process.env.CLAUDE_BIN ?? 'claude';
   },
+  // VIB-191 — executor selector. `claude` (default) keeps the existing
+  // Claude Code path unchanged. `agy` swaps in the Antigravity CLI via
+  // `.holicode/scripts/agy-exec.sh`. Unknown / empty values fall back to
+  // `claude` so a typo can't break the live deployment.
+  get executor(): 'claude' | 'agy' {
+    const raw = (process.env.AGENT_SHELL_EXECUTOR ?? '').toLowerCase().trim();
+    return raw === 'agy' ? 'agy' : 'claude';
+  },
+  // VIB-191 — override path to the agy wrapper script. Defaults to the
+  // repo-relative `.holicode/scripts/agy-exec.sh` (resolved in `spawn-agy.ts`).
+  // Set to an absolute path for tests that need a stub.
+  get agyWrapper(): string | undefined {
+    const raw = process.env.AGY_WRAPPER;
+    if (raw === undefined || raw === '') return undefined;
+    return raw;
+  },
   get claudeModel(): string | undefined {
     return process.env.CLAUDE_MODEL;
   },

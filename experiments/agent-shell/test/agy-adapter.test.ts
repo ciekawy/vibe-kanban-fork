@@ -1,12 +1,15 @@
-// VIB-191 — Antigravity CLI (`agy`) executor adapter unit tests.
+// VIB-191 / VIB-193 — Antigravity CLI (`agy`) executor adapter unit tests.
 //
-// Scope: pure functions (parseModelList, synthesiseAguiStream) + the
-// listAgyModels fallback path via a stub wrapper script. The real `agy`
-// binary is NOT exercised here; that's covered by the manual smoke test
-// documented in the spike doc.
+// Scope: pure functions (parseModelList, synthesiseAguiStream,
+// synthesiseStream) + the listAgyModels fallback path via a stub
+// wrapper script + the VIB-193 transcript-tail wiring against a stub
+// brain dir. The real `agy` binary is NOT exercised here; that's
+// covered by the manual smoke test (deferred behind auth gate — see
+// spike-eventsource-abstraction.md §2.3).
 
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -14,10 +17,14 @@ import {
   listAgyModels,
   parseModelList,
 } from '../server/executor-models.ts';
-import { synthesiseAguiStream } from '../server/spawn-agy.ts';
+import { synthesiseAguiStream, synthesiseStream } from '../server/spawn-agy.ts';
+import { AGY_TRANSCRIPT_REL_PATH } from '../server/agy-transcript.ts';
+import { __resetClaimedDirsForTests } from '../server/event-sources.ts';
 
 afterEach(() => {
   delete process.env.AGY_WRAPPER;
+  delete process.env.AGENT_SHELL_AGY_DISCOVERY_TIMEOUT_MS;
+  __resetClaimedDirsForTests();
 });
 
 function writeStub(script: string): string {
@@ -305,5 +312,173 @@ describe('synthesiseAguiStream', () => {
       }),
     );
     expect(lines.length).toBe(6);
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// VIB-193 — `synthesiseStream` (the new pipeline that prefers the
+// transcript-tail path and falls through to plain-text synth).
+
+describe('VIB-193 synthesiseStream — transcript-tail happy path', () => {
+  async function collectLines(stream: AsyncIterable<Uint8Array>): Promise<string[]> {
+    let out = '';
+    const dec = new TextDecoder();
+    for await (const chunk of stream) out += dec.decode(chunk, { stream: true });
+    out += dec.decode();
+    return out.split('\n').filter((l) => l.length > 0);
+  }
+
+  it('emits message_start, thinking_delta, content_block_start, text_delta, ..., result/success when the transcript path delivers', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'vib193-syn-'));
+    try {
+      const startedAt = Date.now();
+      const fixture = await Bun.file(
+        join(import.meta.dir, 'fixtures/agy/fibonacci-thinking.transcript.jsonl'),
+      ).text();
+
+      // Lazy-create the brain dir 100ms after spawn (simulates real CLI
+      // startup race).
+      const writerDone = (async () => {
+        await new Promise((r) => setTimeout(r, 100));
+        const dir = join(scratch, 'turn-uuid');
+        await mkdir(join(dir, '.system_generated/logs'), { recursive: true });
+        await writeFile(join(dir, AGY_TRANSCRIPT_REL_PATH), fixture, 'utf8');
+      })();
+      const exited = writerDone.then(() => 0);
+
+      const lines = await collectLines(
+        synthesiseStream({
+          brainRoot: scratch,
+          startedAt,
+          messageId: 'agy-fixture',
+          exited,
+          stdoutText: async () => '',
+          stderrTail: () => '',
+          isCancelled: () => false,
+        }),
+      );
+
+      const events = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+      // Shape: message_start → thinking_delta → content_block_start → text_delta → content_block_stop → message_stop → result/success.
+      expect(events.length).toBeGreaterThanOrEqual(7);
+      const types = events.map((e) => {
+        if (e.type === 'result') return `result/${(e as { subtype?: string }).subtype}`;
+        return ((e as { event?: { type?: string; delta?: { type?: string } } }).event?.delta?.type ??
+          (e as { event?: { type?: string } }).event?.type) as string;
+      });
+      expect(types[0]).toBe('message_start');
+      expect(types).toContain('thinking_delta');
+      expect(types).toContain('content_block_start');
+      expect(types).toContain('text_delta');
+      expect(types).toContain('content_block_stop');
+      expect(types).toContain('message_stop');
+      expect(types[types.length - 1]).toBe('result/success');
+      // Round-1 fix verification: when the transcript path delivered,
+      // synthesiseStream MUST NOT also emit the fallback message.
+      // Exactly one assistant message must appear on the wire — the
+      // tighter assertion catches the shared-state bug surfaced by
+      // CODEX review round 1.
+      const messageStarts = types.filter((t) => t === 'message_start').length;
+      const messageStops = types.filter((t) => t === 'message_stop').length;
+      expect(messageStarts).toBe(1);
+      expect(messageStops).toBe(1);
+      // And no spurious empty-text_delta from the fallback branch:
+      const emptyTextDeltas = events.filter(
+        (e) =>
+          (e as { event?: { delta?: { type?: string; text?: string } } }).event?.delta?.type === 'text_delta' &&
+          (e as { event: { delta: { text: string } } }).event.delta.text === '',
+      ).length;
+      expect(emptyTextDeltas).toBe(0);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to plain-text synth when the transcript path produces no events (empty brain dir)', async () => {
+    process.env.AGENT_SHELL_AGY_DISCOVERY_TIMEOUT_MS = '200';
+    const scratch = await mkdtemp(join(tmpdir(), 'vib193-syn-empty-'));
+    try {
+      const startedAt = Date.now();
+      const lines = await collectLines(
+        synthesiseStream({
+          brainRoot: scratch,
+          startedAt,
+          messageId: 'agy-fallback',
+          exited: Promise.resolve(0),
+          stdoutText: async () => 'fallback content from buffered stdout',
+          stderrTail: () => '',
+          isCancelled: () => false,
+        }),
+      );
+      const events = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+      // Fallback emits message_start → content_block_start → text_delta(fallback content) → content_block_stop → message_stop → result/success
+      const types = events.map((e) => {
+        if (e.type === 'result') return `result/${(e as { subtype?: string }).subtype}`;
+        return ((e as { event?: { type?: string; delta?: { type?: string } } }).event?.delta?.type ??
+          (e as { event?: { type?: string } }).event?.type) as string;
+      });
+      expect(types[0]).toBe('message_start');
+      expect(types).toContain('text_delta');
+      expect(types[types.length - 1]).toBe('result/success');
+      // The text_delta should contain the fallback stdout.
+      const td = events.find(
+        (e) => (e as { event?: { delta?: { type?: string } } }).event?.delta?.type === 'text_delta',
+      ) as { event: { delta: { text: string } } };
+      expect(td.event.delta.text).toBe('fallback content from buffered stdout');
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('suppresses all output on isCancelled in the transcript-tail path', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'vib193-syn-cancel-'));
+    try {
+      const startedAt = Date.now();
+      const lines = await collectLines(
+        synthesiseStream({
+          brainRoot: scratch,
+          startedAt,
+          messageId: 'agy-cancelled',
+          exited: Promise.resolve(143),
+          stdoutText: async () => 'should not surface',
+          stderrTail: () => 'killed',
+          isCancelled: () => true,
+        }),
+      );
+      expect(lines.length).toBe(0);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('on non-zero exit + no transcript content, emits a result/error from stderrTail', async () => {
+    process.env.AGENT_SHELL_AGY_DISCOVERY_TIMEOUT_MS = '200';
+    const scratch = await mkdtemp(join(tmpdir(), 'vib193-syn-err-'));
+    try {
+      const startedAt = Date.now();
+      const lines = await collectLines(
+        synthesiseStream({
+          brainRoot: scratch,
+          startedAt,
+          messageId: 'agy-err',
+          exited: Promise.resolve(2),
+          stdoutText: async () => '',
+          stderrTail: () => 'auth failed',
+          isCancelled: () => false,
+        }),
+      );
+      const last = JSON.parse(lines[lines.length - 1]!) as {
+        type: string;
+        subtype: string;
+        is_error?: boolean;
+        result?: string;
+      };
+      expect(last.type).toBe('result');
+      expect(last.subtype).toBe('error');
+      expect(last.is_error).toBe(true);
+      expect(last.result).toContain('auth failed');
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 });

@@ -1,78 +1,77 @@
-// VIB-191 — Antigravity CLI (`agy`) executor adapter.
+// VIB-191 / VIB-193 — Antigravity CLI (`agy`) executor adapter.
 //
-// agy 1.0.0 emits plain-text output from `--print`, NOT stream-json. To keep
-// the downstream `parser.ts`/`agui.ts` pipeline executor-agnostic, this
-// adapter:
+// VIB-191 landed a plain-text synth: buffer agy --print stdout, then emit
+// a single chunked partial-mode stream-json trace. That works but emits
+// no thinking tokens and no per-step content streaming — agy hides those
+// behind its own internal logging.
 //
-// 1. Spawns `.holicode/scripts/agy-exec.sh --prompt <text>` and collects
-//    its full stdout to completion (no live streaming — agy's print mode
-//    buffers internally). Time-to-first-byte: ~3-5s; time-to-completion
-//    depends on response length.
-// 2. Synthesises a chunked stream-json trace (partial-message mode, the
-//    same shape `agui.ts:handleStreamEvent` parses for the live Claude path)
-//    from that text:
-//      { type:"stream_event", event:{ type:"message_start",
-//                                     message:{ id:"agy-<uuid>" } } }
-//      { type:"stream_event", event:{ type:"content_block_start",
-//                                     index:0, content_block:{ type:"text" } } }
-//      { type:"stream_event", event:{ type:"content_block_delta",
-//                                     index:0,
-//                                     delta:{ type:"text_delta",
-//                                             text:"<chunk-1>" } } }
-//      ... (one per `MAX_DELTA_CHARS` slice) ...
-//      { type:"stream_event", event:{ type:"content_block_stop", index:0 } }
-//      { type:"stream_event", event:{ type:"message_stop" } }
-//      { type:"result", subtype:"success" }
-//    on success, or:
-//      { type:"result", subtype:"error", result:"<stderr-tail>",
-//        is_error:true }
-//    on non-zero exit (when the cancel did NOT originate from this adapter).
-//    Chunking exists to honor `parser.ts:MAX_LINE_BYTES = 16 MiB`; a single
-//    monolithic assistant line for a long response would deterministically
-//    be flagged `line_oversize` (VIB-191 round-1 review finding #2).
-// 3. Yields that synthetic trace through the same `SpawnHandle` shape as
-//    `spawnClaude`, so the route layer and `Emitter` consume it unchanged.
-//    Partial-mode (stream_event) was chosen over whole-message mode because
-//    the latter requires the entire text inside one JSON line; partial-mode
-//    naturally chunks the text into independent JSONL records.
-// 4. Suppresses the terminal `result` line on adapter-initiated cancel
-//    (VIB-191 round-1 review finding #1). Without this, the route's
-//    `handleLine` writes a spurious `session_failed` to the JSONL log on
-//    every cancelled agy turn (`routes.ts:handleLine` treats any
-//    `is_error:true` result line as a failure), making cancelled turns
-//    indistinguishable from real failures in forensic traces.
+// VIB-193 layers a transcript-tail path on top:
 //
-// What we explicitly DO NOT do here (PoC scope per VIB-191):
-//   - No live streaming. agy --print is non-streaming; future agy releases
-//     may add JSON output or SSE; revisit then.
-//   - No thinking blocks. agy 1.0.0 has no equivalent surface.
-//   - No tool-call observability. agy auto-approves with
-//     `--dangerously-skip-permissions` in interactive mode; print mode
-//     doesn't expose tool calls today.
-//   - No conversation resume. We don't pass `--conversation` yet; first
-//     follow-up will add it once we wire session-id mapping. The wrapper
-//     already accepts the flag.
+// 1. Spawn `.holicode/scripts/agy-exec.sh --prompt <text>` and remember
+//    the spawn moment + pre-snapshot of `~/.gemini/antigravity-cli/brain/`.
+// 2. PREFERRED PATH — `transcriptTailSource` discovers the new brain dir
+//    once agy creates it (~2.2 s after spawn per live probe), then tails
+//    `<dir>/.system_generated/logs/transcript.jsonl`. Each
+//    `PLANNER_RESPONSE` line yields `thinking_delta` + `text_delta`
+//    stream-json events at step granularity. This is the live-thinking
+//    surface VIB-191 review identified as missing.
+// 3. FALLBACK PATH — if discovery times out (no brain dir within 8 s),
+//    or the transcript file never appears, or the parser sniffs an
+//    incompatible JSONL shape, the adapter falls through to VIB-191's
+//    original plain-text synth: buffer stdout, chunk it into text_delta
+//    events. The turn still completes — graceful degradation, never
+//    break a turn.
+// 4. Yields the synthetic trace through the same `SpawnHandle` shape as
+//    `spawnClaude`, so the route layer + `Emitter` consume it unchanged.
+// 5. Suppresses terminal `result` lines on adapter-initiated cancel
+//    (VIB-191 round-1 review finding #1) for BOTH the tail path and the
+//    fallback path.
+//
+// PoC scope per VIB-193 — what we still DO NOT do:
+//   - True per-token streaming (transcript is step-level). See
+//     NOTE(vib-193-followup-1).
+//   - `inotify` discovery — polling at 150 ms is the PoC default.
+//     See NOTE(vib-193-followup-2).
+//   - Multi-turn `--continue` resume — discovery looks for a NEW dir.
+//     See NOTE(vib-193-followup-4).
+//   - Tool-call surfacing. See NOTE(vib-193-followup-5).
 
 import type { Subprocess } from 'bun';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { env } from './env.ts';
 import type { SpawnHandle, SpawnOpts } from './spawn.ts';
+import {
+  blockStopLine,
+  chunkText,
+  jsonl,
+  MAX_DELTA_CHARS,
+  messageStartLine,
+  messageStopLine,
+  resultErrorLine,
+  resultSuccessLine,
+  textBlockStartLine,
+  textDeltaLine,
+  transcriptTailSource,
+  type EventSource,
+  type ParseState,
+} from './event-sources.ts';
+import {
+  AGY_TRANSCRIPT_REL_PATH,
+  defaultAgyBrainRoot,
+  makeAgyLineParser,
+} from './agy-transcript.ts';
 
 const KILL_GRACE_MS = 2000;
 const STDERR_TAIL_BYTES = 8 * 1024;
 
-// Maximum characters of agy text per synthesised `text_delta` event. Picked
-// conservatively well below `parser.ts:MAX_LINE_BYTES` (16 MiB) so that the
-// JSON-escaped envelope around a chunk (worst case ~6x for `\uXXXX`-heavy
-// payloads) still fits comfortably on one line. 1 MiB chars ≈ 2-4 MiB UTF-8
-// in the worst case + JSON overhead → ~5 MiB per line, half the cap.
-const MAX_DELTA_CHARS = 1 * 1024 * 1024;
+// `MAX_DELTA_CHARS` is re-exported through `event-sources.ts`; consumers
+// of this module that still reference the old export keep working.
+export { MAX_DELTA_CHARS };
 
-// Resolve the wrapper relative to the repo root. The agent-shell experiment
-// lives at `<repo>/experiments/agent-shell/`; `.holicode/scripts/` is at
-// the repo root. `import.meta.dir` here is `<repo>/experiments/agent-shell/server`,
-// so three levels up gets us to `<repo>`.
+// Resolve the wrapper relative to the repo root. `import.meta.dir` here
+// is `<repo>/experiments/agent-shell/server`; three levels up gets the
+// repo root.
 function defaultWrapperPath(): string {
   return resolve(import.meta.dir, '..', '..', '..', '.holicode/scripts/agy-exec.sh');
 }
@@ -89,14 +88,20 @@ export function spawnAgy(opts: SpawnOpts): SpawnHandle {
 
   console.log(`[agent-shell] spawning agy wrapper: ${argv.join(' ')}`);
 
+  // Capture the spawn moment + pre-snapshot BEFORE Bun.spawn so the
+  // transcript-tail source has the tightest possible discovery window.
+  // (A small jitter is fine — the new dir's ctime will still be after
+  // startedAt by the CLI's startup cost.)
+  const startedAt = Date.now();
+  const brainRoot = env.agyBrainDir ?? defaultAgyBrainRoot();
+
   const proc = Bun.spawn([wrapper, ...args], {
     cwd: opts.cwd,
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',
   });
-  // agy --print reads no stdin in our usage; close it immediately so the
-  // child never waits on it.
+  // agy --print reads no stdin in our usage; close it immediately.
   void (async () => {
     try {
       await proc.stdin.end();
@@ -107,20 +112,27 @@ export function spawnAgy(opts: SpawnOpts): SpawnHandle {
 
   const stderrTail = startStderrDrain(proc.stderr as ReadableStream<Uint8Array>);
 
+  // Buffer stdout regardless of which path wins. The tail-path doesn't
+  // use stdout content (only the JSONL), but the fallback path needs it,
+  // and we must drain stdout anyway or the process will block on a full
+  // pipe.
+  const stdoutBuffered = bufferStream(proc.stdout as ReadableStream<Uint8Array>);
+
   let killed = false;
   const exited = (async () => {
     const code = await proc.exited;
     return { code, signal: null };
   })();
 
+  const messageId = `agy-${randomUUID()}`;
+
   return {
-    // The async iterator buffers all stdout, then emits a chunked synthetic
-    // stream-json trace once agy exits. Chunking honors
-    // `parser.ts:MAX_LINE_BYTES`; suppression-on-cancel honors the round-1
-    // review's `session_failed` cleanliness contract.
-    stdout: synthesiseAguiStream({
-      stdout: proc.stdout as ReadableStream<Uint8Array>,
-      exited: proc.exited.then((c) => c),
+    stdout: synthesiseStream({
+      brainRoot,
+      startedAt,
+      messageId,
+      exited: proc.exited,
+      stdoutText: () => stdoutBuffered.text(),
       stderrTail: () => stderrTail.read(),
       isCancelled: () => killed,
     }),
@@ -155,86 +167,95 @@ export function spawnAgy(opts: SpawnOpts): SpawnHandle {
   };
 }
 
-// Exported for unit testing — pure synthesis from a stdout/exit pair.
-export async function* synthesiseAguiStream(input: {
-  stdout: ReadableStream<Uint8Array>;
+/** PoC stream synthesis: try the transcript-tail path first, fall back
+ *  to plain-text synth if the tail emits nothing or yields no events. */
+export async function* synthesiseStream(input: {
+  brainRoot: string;
+  startedAt: number;
+  messageId: string;
   exited: Promise<number>;
+  stdoutText: () => Promise<string>;
   stderrTail: () => string;
-  // VIB-191 round-1 review finding #1: when the adapter's own `cancel()`
-  // initiated the process termination, the synth must suppress the
-  // terminal `result` line — otherwise `routes.ts:handleLine` appends a
-  // spurious `session_failed` for a cancelled turn (the SSE/UI side is
-  // already finalised by `emitter.cancel()` before the kill, but the
-  // route's per-line JSONL append still fires for a late synthetic line).
-  // `isCancelled()` is captured at the same boundary as the `killed` flag
-  // in `spawnAgy()`, so both halves of the contract stay in sync.
   isCancelled?: () => boolean;
 }): AsyncIterable<Uint8Array> {
-  // Drain stdout to a string. agy --print is non-streaming — the full
-  // response lands at process exit.
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const reader = input.stdout.getReader();
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      /* already released */
-    }
+  const enc = new TextEncoder();
+  const state: ParseState = {
+    messageId: input.messageId,
+    messageStarted: false,
+    textBlockOpened: false,
+    emittedAny: false,
+  };
+
+  // ── Try the transcript-tail path ──────────────────────────────────
+  // Round-1 review fix: pass our own `state` into the source so we can
+  // observe `state.emittedAny` after the stream closes. Without this,
+  // the tail mutates its own internal state and we double-emit via the
+  // fallback branch on every successful transcript-tail turn.
+  const tail: EventSource = transcriptTailSource({
+    brainRoot: input.brainRoot,
+    startedAt: input.startedAt,
+    transcriptRelPath: AGY_TRANSCRIPT_REL_PATH,
+    parseLine: makeAgyLineParser(),
+    exited: input.exited,
+    isCancelled: input.isCancelled,
+    messageId: input.messageId,
+    state,
+    discoveryTimeoutMs: env.agyDiscoveryTimeoutMs,
+    onDirDiscovered: (dir) => {
+      console.log(`[agent-shell] agy transcript dir discovered: ${dir}`);
+    },
+  });
+
+  for await (const chunk of tail.stream) {
+    if (input.isCancelled?.()) return;
+    yield chunk;
   }
-  const merged = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    merged.set(c, off);
-    off += c.byteLength;
-  }
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(merged);
+
   const exitCode = await input.exited;
 
-  // Cancel suppression: nothing terminal goes on the wire. The route's
-  // `emitter.cancel()` has already emitted `RunFinished{cancelled}`; we
-  // don't want a `result/error` synth line to land afterwards and write a
-  // misleading `session_failed` to the JSONL trace.
   if (input.isCancelled?.()) return;
 
-  const enc = new TextEncoder();
-  const msgId = `agy-${randomUUID()}`;
+  if (state.emittedAny) {
+    // Transcript path delivered. Close blocks (if not already closed by
+    // the source's terminal logic) and emit success.
+    if (state.textBlockOpened) {
+      yield blockStopLine(0);
+      state.textBlockOpened = false;
+    }
+    if (state.messageStarted) {
+      yield messageStopLine();
+      state.messageStarted = false;
+    }
+    if (exitCode === 0) {
+      yield resultSuccessLine();
+    } else {
+      const tailText = input.stderrTail() || `agy exited ${exitCode}`;
+      yield resultErrorLine(tailText);
+    }
+    return;
+  }
+
+  // ── Fallback: plain-text synth from buffered stdout ───────────────
+  // No transcript content reached us. Could be: agy auth lapsed, agy
+  // exited too early to write, the JSONL schema changed, or discovery
+  // timed out. Either way: VIB-191's original chunked synth still
+  // works against the buffered stdout — never break a turn.
+  //
+  // NOTE(vib-193-followup-8): the silently-empty agy case (auth lapsed,
+  // exit 0, no output) currently degrades to an empty turn here. We
+  // could detect "transcript path failed AND stdout is empty AND exit
+  // 0" and surface a deliberate error instead of an empty success.
+  const text = await input.stdoutText();
+  console.log(
+    `[agent-shell] agy transcript path produced no events — falling back to plain-text synth (${text.length} chars stdout)`,
+  );
 
   if (exitCode === 0) {
-    // Partial-message-mode synthesis: bracket the response in stream_event
-    // lines and chunk the text into `text_delta` events ≤ `MAX_DELTA_CHARS`
-    // characters each. `agui.ts:handleStreamEvent` parses this shape into
-    // `TextMessageStart` + `TextMessageContent` deltas + `TextMessageEnd`,
-    // ending in `RunFinished{success}` on the trailing `result` line.
-    yield enc.encode(
-      JSON.stringify({
-        type: 'stream_event',
-        event: { type: 'message_start', message: { id: msgId } },
-      }) + '\n',
-    );
-    yield enc.encode(
-      JSON.stringify({
-        type: 'stream_event',
-        event: {
-          type: 'content_block_start',
-          index: 0,
-          content_block: { type: 'text' },
-        },
-      }) + '\n',
-    );
+    yield messageStartLine(input.messageId);
+    yield textBlockStartLine(0);
     if (text.length === 0) {
-      // Empty response: still emit one zero-byte delta so the host opens
-      // and closes consistently. Reducer ignores empty `delta` strings
-      // (agui.ts:228-235 skips empties), so this is a no-op for the UI
-      // but keeps the synth shape uniform — easier to test.
+      // Keep the synth shape uniform — emit one empty delta so the host
+      // opens + closes cleanly. The reducer skips empty `delta` strings.
       yield enc.encode(
         JSON.stringify({
           type: 'stream_event',
@@ -246,57 +267,19 @@ export async function* synthesiseAguiStream(input: {
         }) + '\n',
       );
     } else {
-      for (let i = 0; i < text.length; i += MAX_DELTA_CHARS) {
-        const chunk = text.slice(i, i + MAX_DELTA_CHARS);
-        yield enc.encode(
-          JSON.stringify({
-            type: 'stream_event',
-            event: {
-              type: 'content_block_delta',
-              index: 0,
-              delta: { type: 'text_delta', text: chunk },
-            },
-          }) + '\n',
-        );
+      for (const slice of chunkText(text)) {
+        yield textDeltaLine(slice);
       }
     }
-    yield enc.encode(
-      JSON.stringify({
-        type: 'stream_event',
-        event: { type: 'content_block_stop', index: 0 },
-      }) + '\n',
-    );
-    yield enc.encode(
-      JSON.stringify({
-        type: 'stream_event',
-        event: { type: 'message_stop' },
-      }) + '\n',
-    );
-    // Terminal `result` line — note we deliberately omit the (potentially
-    // huge) `result` text body. `handleLine` only reads `subtype` and
-    // `is_error` on this line; the assistant text is already on the wire
-    // via the delta chunks above. Including the full text here would
-    // re-introduce the 16 MiB line cap risk this whole rework addresses.
-    yield enc.encode(
-      JSON.stringify({ type: 'result', subtype: 'success' }) + '\n',
-    );
+    yield blockStopLine(0);
+    yield messageStopLine();
+    yield resultSuccessLine();
     return;
   }
 
-  // Non-zero exit (not adapter-initiated) → surface as a result/error line.
-  // The route layer's `handleLine` flags this as `isError` and the turn
-  // ends in `failed` status with a `RunError` event downstream (via
-  // `emitter.fail`). stderr is bounded to STDERR_TAIL_BYTES (8 KiB) so this
-  // line is always well under the parser cap.
-  const stderrTail = input.stderrTail() || `agy exited ${exitCode}`;
-  const errLine =
-    JSON.stringify({
-      type: 'result',
-      subtype: 'error',
-      result: stderrTail.slice(0, 2048),
-      is_error: true,
-    }) + '\n';
-  yield enc.encode(errLine);
+  // Non-zero exit (and no transcript content) — surface a result/error.
+  const tailText = input.stderrTail() || `agy exited ${exitCode}`;
+  yield resultErrorLine(tailText);
 }
 
 interface StderrTail {
@@ -339,6 +322,126 @@ function startStderrDrain(stream: ReadableStream<Uint8Array>): StderrTail {
       return new TextDecoder('utf-8', { fatal: false }).decode(ring);
     },
   };
+}
+
+/** Drain a `ReadableStream<Uint8Array>` to completion in the background,
+ *  exposing the accumulated text on demand. The fallback path needs the
+ *  full stdout buffer; the tail path doesn't read it but still needs the
+ *  pipe drained or the child blocks. */
+function bufferStream(stream: ReadableStream<Uint8Array>): { text: () => Promise<string> } {
+  const drain = (async (): Promise<string> => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* already released */
+      }
+    }
+    const merged = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      merged.set(c, off);
+      off += c.byteLength;
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  })();
+  return { text: () => drain };
+}
+
+// VIB-191 backwards-compat — the original `synthesiseAguiStream` shape
+// was exported and is used by tests. Keep it as a thin wrapper around
+// the new pipeline so the test suite (and any downstream caller) keeps
+// working without changes. The signature is unchanged.
+//
+// VIB-193: routing change — when called with a ReadableStream, we
+// buffer it and feed through the plain-text fallback half of
+// `synthesiseStream` (no transcript dir is searched, since the caller
+// is the test which mocks the stdout). This preserves the VIB-191
+// review-fix shape (chunked + cancel-suppressed) without the new
+// discovery layer.
+export async function* synthesiseAguiStream(input: {
+  stdout: ReadableStream<Uint8Array>;
+  exited: Promise<number>;
+  stderrTail: () => string;
+  isCancelled?: () => boolean;
+}): AsyncIterable<Uint8Array> {
+  // Drain stdout to a string. agy --print is non-streaming — the full
+  // response lands at process exit.
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = input.stdout.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* already released */
+    }
+  }
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(c, off);
+    off += c.byteLength;
+  }
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  const exitCode = await input.exited;
+
+  if (input.isCancelled?.()) return;
+
+  const msgId = `agy-${randomUUID()}`;
+  const enc = new TextEncoder();
+
+  if (exitCode === 0) {
+    yield messageStartLine(msgId);
+    yield textBlockStartLine(0);
+    if (text.length === 0) {
+      yield enc.encode(
+        JSON.stringify({
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: '' },
+          },
+        }) + '\n',
+      );
+    } else {
+      for (const slice of chunkText(text)) {
+        yield textDeltaLine(slice);
+      }
+    }
+    yield blockStopLine(0);
+    yield messageStopLine();
+    yield resultSuccessLine();
+    return;
+  }
+
+  const stderrTail = input.stderrTail() || `agy exited ${exitCode}`;
+  yield jsonl({
+    type: 'result',
+    subtype: 'error',
+    result: stderrTail.slice(0, 2048),
+    is_error: true,
+  });
 }
 
 // Reference unused suppressors so this module is not flagged when

@@ -249,4 +249,3 @@ export async function listOpenCodeModels(): Promise<ModelInfo[]> {
 function opencodeFallback(): ModelInfo[] {
   return OPENCODE_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
 }
-}

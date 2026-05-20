@@ -194,13 +194,6 @@ export async function listClaudeModels(): Promise<ModelInfo[]> {
   return CLAUDE_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
 }
 
-// VIB-197 — Codex stub. Empty until VIB-195 lands its adapter and a probe
-// surface. The picker UI shows the executor row dimmed when
-// `models.length === 0 || !supported`.
-export async function listCodexModels(): Promise<ModelInfo[]> {
-  return [];
-}
-
 // VIB-196 — opencode model probe + fallback. The wrapper's --list-models
 // mode forwards `opencode models` verbatim (newline-delimited
 // `<provider>/<model>` ids). Probe failures (binary missing, non-zero

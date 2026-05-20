@@ -8,18 +8,39 @@
 //    its full stdout to completion (no live streaming — agy's print mode
 //    buffers internally). Time-to-first-byte: ~3-5s; time-to-completion
 //    depends on response length.
-// 2. Synthesises a tiny stream-json trace from that text:
-//      { "type": "assistant",
-//        "message": { "id": "agy-<uuid>",
-//                     "content": [{ "type": "text", "text": "<out>" }] } }
-//      { "type": "result", "subtype": "success", "result": "<out>" }
+// 2. Synthesises a chunked stream-json trace (partial-message mode, the
+//    same shape `agui.ts:handleStreamEvent` parses for the live Claude path)
+//    from that text:
+//      { type:"stream_event", event:{ type:"message_start",
+//                                     message:{ id:"agy-<uuid>" } } }
+//      { type:"stream_event", event:{ type:"content_block_start",
+//                                     index:0, content_block:{ type:"text" } } }
+//      { type:"stream_event", event:{ type:"content_block_delta",
+//                                     index:0,
+//                                     delta:{ type:"text_delta",
+//                                             text:"<chunk-1>" } } }
+//      ... (one per `MAX_DELTA_CHARS` slice) ...
+//      { type:"stream_event", event:{ type:"content_block_stop", index:0 } }
+//      { type:"stream_event", event:{ type:"message_stop" } }
+//      { type:"result", subtype:"success" }
 //    on success, or:
-//      { "type": "result", "subtype": "error", "result": "<stderr-tail>",
-//        "is_error": true }
-//    on non-zero exit.
+//      { type:"result", subtype:"error", result:"<stderr-tail>",
+//        is_error:true }
+//    on non-zero exit (when the cancel did NOT originate from this adapter).
+//    Chunking exists to honor `parser.ts:MAX_LINE_BYTES = 16 MiB`; a single
+//    monolithic assistant line for a long response would deterministically
+//    be flagged `line_oversize` (VIB-191 round-1 review finding #2).
 // 3. Yields that synthetic trace through the same `SpawnHandle` shape as
-//    `spawnClaude`, so the route layer and `Emitter` (whole-message mode,
-//    per `agui.ts` § Whole-message mode) consume it unchanged.
+//    `spawnClaude`, so the route layer and `Emitter` consume it unchanged.
+//    Partial-mode (stream_event) was chosen over whole-message mode because
+//    the latter requires the entire text inside one JSON line; partial-mode
+//    naturally chunks the text into independent JSONL records.
+// 4. Suppresses the terminal `result` line on adapter-initiated cancel
+//    (VIB-191 round-1 review finding #1). Without this, the route's
+//    `handleLine` writes a spurious `session_failed` to the JSONL log on
+//    every cancelled agy turn (`routes.ts:handleLine` treats any
+//    `is_error:true` result line as a failure), making cancelled turns
+//    indistinguishable from real failures in forensic traces.
 //
 // What we explicitly DO NOT do here (PoC scope per VIB-191):
 //   - No live streaming. agy --print is non-streaming; future agy releases
@@ -40,6 +61,13 @@ import type { SpawnHandle, SpawnOpts } from './spawn.ts';
 
 const KILL_GRACE_MS = 2000;
 const STDERR_TAIL_BYTES = 8 * 1024;
+
+// Maximum characters of agy text per synthesised `text_delta` event. Picked
+// conservatively well below `parser.ts:MAX_LINE_BYTES` (16 MiB) so that the
+// JSON-escaped envelope around a chunk (worst case ~6x for `\uXXXX`-heavy
+// payloads) still fits comfortably on one line. 1 MiB chars ≈ 2-4 MiB UTF-8
+// in the worst case + JSON overhead → ~5 MiB per line, half the cap.
+const MAX_DELTA_CHARS = 1 * 1024 * 1024;
 
 // Resolve the wrapper relative to the repo root. The agent-shell experiment
 // lives at `<repo>/experiments/agent-shell/`; `.holicode/scripts/` is at
@@ -86,14 +114,15 @@ export function spawnAgy(opts: SpawnOpts): SpawnHandle {
   })();
 
   return {
-    // The async iterator buffers all stdout, then emits the synthetic
-    // stream-json trace as a single chunk once agy exits. This is the
-    // simplest correct implementation for non-streaming output; revisit
-    // if agy adds true streaming.
+    // The async iterator buffers all stdout, then emits a chunked synthetic
+    // stream-json trace once agy exits. Chunking honors
+    // `parser.ts:MAX_LINE_BYTES`; suppression-on-cancel honors the round-1
+    // review's `session_failed` cleanliness contract.
     stdout: synthesiseAguiStream({
       stdout: proc.stdout as ReadableStream<Uint8Array>,
       exited: proc.exited.then((c) => c),
       stderrTail: () => stderrTail.read(),
+      isCancelled: () => killed,
     }),
     exited,
     proc,
@@ -131,10 +160,18 @@ export async function* synthesiseAguiStream(input: {
   stdout: ReadableStream<Uint8Array>;
   exited: Promise<number>;
   stderrTail: () => string;
+  // VIB-191 round-1 review finding #1: when the adapter's own `cancel()`
+  // initiated the process termination, the synth must suppress the
+  // terminal `result` line — otherwise `routes.ts:handleLine` appends a
+  // spurious `session_failed` for a cancelled turn (the SSE/UI side is
+  // already finalised by `emitter.cancel()` before the kill, but the
+  // route's per-line JSONL append still fires for a late synthetic line).
+  // `isCancelled()` is captured at the same boundary as the `killed` flag
+  // in `spawnAgy()`, so both halves of the contract stay in sync.
+  isCancelled?: () => boolean;
 }): AsyncIterable<Uint8Array> {
-  // Drain stdout to a string. agy --print outputs the model response
-  // verbatim, then exits. Average response sizes in the PoC are small
-  // (hundreds of bytes to a few KB); a single allocation is fine.
+  // Drain stdout to a string. agy --print is non-streaming — the full
+  // response lands at process exit.
   const chunks: Uint8Array[] = [];
   let total = 0;
   const reader = input.stdout.getReader();
@@ -162,36 +199,103 @@ export async function* synthesiseAguiStream(input: {
   const text = new TextDecoder('utf-8', { fatal: false }).decode(merged);
   const exitCode = await input.exited;
 
+  // Cancel suppression: nothing terminal goes on the wire. The route's
+  // `emitter.cancel()` has already emitted `RunFinished{cancelled}`; we
+  // don't want a `result/error` synth line to land afterwards and write a
+  // misleading `session_failed` to the JSONL trace.
+  if (input.isCancelled?.()) return;
+
   const enc = new TextEncoder();
   const msgId = `agy-${randomUUID()}`;
 
   if (exitCode === 0) {
-    const assistantLine = JSON.stringify({
-      type: 'assistant',
-      message: {
-        id: msgId,
-        content: [{ type: 'text', text }],
-      },
-    }) + '\n';
-    const resultLine = JSON.stringify({
-      type: 'result',
-      subtype: 'success',
-      result: text,
-    }) + '\n';
-    yield enc.encode(assistantLine + resultLine);
+    // Partial-message-mode synthesis: bracket the response in stream_event
+    // lines and chunk the text into `text_delta` events ≤ `MAX_DELTA_CHARS`
+    // characters each. `agui.ts:handleStreamEvent` parses this shape into
+    // `TextMessageStart` + `TextMessageContent` deltas + `TextMessageEnd`,
+    // ending in `RunFinished{success}` on the trailing `result` line.
+    yield enc.encode(
+      JSON.stringify({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: msgId } },
+      }) + '\n',
+    );
+    yield enc.encode(
+      JSON.stringify({
+        type: 'stream_event',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'text' },
+        },
+      }) + '\n',
+    );
+    if (text.length === 0) {
+      // Empty response: still emit one zero-byte delta so the host opens
+      // and closes consistently. Reducer ignores empty `delta` strings
+      // (agui.ts:228-235 skips empties), so this is a no-op for the UI
+      // but keeps the synth shape uniform — easier to test.
+      yield enc.encode(
+        JSON.stringify({
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: '' },
+          },
+        }) + '\n',
+      );
+    } else {
+      for (let i = 0; i < text.length; i += MAX_DELTA_CHARS) {
+        const chunk = text.slice(i, i + MAX_DELTA_CHARS);
+        yield enc.encode(
+          JSON.stringify({
+            type: 'stream_event',
+            event: {
+              type: 'content_block_delta',
+              index: 0,
+              delta: { type: 'text_delta', text: chunk },
+            },
+          }) + '\n',
+        );
+      }
+    }
+    yield enc.encode(
+      JSON.stringify({
+        type: 'stream_event',
+        event: { type: 'content_block_stop', index: 0 },
+      }) + '\n',
+    );
+    yield enc.encode(
+      JSON.stringify({
+        type: 'stream_event',
+        event: { type: 'message_stop' },
+      }) + '\n',
+    );
+    // Terminal `result` line — note we deliberately omit the (potentially
+    // huge) `result` text body. `handleLine` only reads `subtype` and
+    // `is_error` on this line; the assistant text is already on the wire
+    // via the delta chunks above. Including the full text here would
+    // re-introduce the 16 MiB line cap risk this whole rework addresses.
+    yield enc.encode(
+      JSON.stringify({ type: 'result', subtype: 'success' }) + '\n',
+    );
     return;
   }
 
-  // Non-zero exit → surface as a result/error line. The route layer's
-  // `handleLine` flags this as `isError` and the turn ends in `failed`
-  // status with a `RunError` event downstream (via `emitter.fail`).
+  // Non-zero exit (not adapter-initiated) → surface as a result/error line.
+  // The route layer's `handleLine` flags this as `isError` and the turn
+  // ends in `failed` status with a `RunError` event downstream (via
+  // `emitter.fail`). stderr is bounded to STDERR_TAIL_BYTES (8 KiB) so this
+  // line is always well under the parser cap.
   const stderrTail = input.stderrTail() || `agy exited ${exitCode}`;
-  const errLine = JSON.stringify({
-    type: 'result',
-    subtype: 'error',
-    result: stderrTail.slice(0, 2048),
-    is_error: true,
-  }) + '\n';
+  const errLine =
+    JSON.stringify({
+      type: 'result',
+      subtype: 'error',
+      result: stderrTail.slice(0, 2048),
+      is_error: true,
+    }) + '\n';
   yield enc.encode(errLine);
 }
 

@@ -194,12 +194,6 @@ export async function listClaudeModels(): Promise<ModelInfo[]> {
   return CLAUDE_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
 }
 
-// VIB-196 — opencode model probe + fallback. The wrapper's --list-models
-// mode forwards `opencode models` verbatim (newline-delimited
-// `<provider>/<model>` ids). Probe failures (binary missing, non-zero
-// exit, empty output) fall through to OPENCODE_FALLBACK_MODELS so the
-// UI picker still has a usable list. Named `listOpenCodeModels` (capital C)
-// to match registry import contract from VIB-197.
 export const OPENCODE_FALLBACK_MODELS: readonly string[] = [
   'openai/gpt-5.4-mini',
   'openai/gpt-5.4',

@@ -91,6 +91,27 @@ export const env = {
     if (raw === undefined || raw === '') return undefined;
     return raw;
   },
+  // VIB-193 — override the agy "brain root" directory used by the
+  // transcript-tail discovery loop. Defaults to
+  // `~/.gemini/antigravity-cli/brain` (resolved in `agy-transcript.ts`).
+  // Tests point this at a stub temp dir to exercise the discovery race
+  // window + graceful-degradation paths.
+  get agyBrainDir(): string | undefined {
+    const raw = process.env.AGENT_SHELL_AGY_BRAIN_DIR;
+    if (raw === undefined || raw === '') return undefined;
+    return raw;
+  },
+  // VIB-193 — override the dir-discovery timeout for the agy
+  // transcript-tail. Defaults to `DEFAULT_DISCOVERY_TIMEOUT_MS` (8000ms,
+  // headroom over the observed ~2.2s CLI startup window). Tests set
+  // this to a few hundred ms to exercise the graceful-degradation
+  // fallback path without waiting the full default.
+  get agyDiscoveryTimeoutMs(): number | undefined {
+    const raw = process.env.AGENT_SHELL_AGY_DISCOVERY_TIMEOUT_MS;
+    if (raw === undefined || raw === '') return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  },
   get claudeModel(): string | undefined {
     return process.env.CLAUDE_MODEL;
   },

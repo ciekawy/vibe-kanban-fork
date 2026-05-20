@@ -1,4 +1,7 @@
 // VIB-191 — runtime model discovery per executor.
+// VIB-197 — extended to all executors so the registry endpoint serves a
+// uniform per-executor `models: ModelInfo[]` shape regardless of which
+// CLI is selected.
 //
 // Design principle (from VIB-191 addendum): UI model pickers MUST NOT
 // hardcode a build-pinned list. Each executor adapter probes the installed
@@ -6,12 +9,16 @@
 // list ONLY when the probe fails (network down, binary missing, unexpected
 // output format).
 //
-// This module is the single seam for that pattern. Today only the `agy`
-// adapter probes via the `.holicode/scripts/agy-exec.sh --list-models`
-// wrapper (which itself attempts in-CLI probes first and falls back to
-// `["gemini-3.5-flash"]` because agy 1.0.0 has no headless model surface).
-// The Claude executor still uses the legacy `routes.ts` `ALLOWED_MODELS`
-// constant; a follow-up should refactor it to use this seam too.
+// Per-executor seams:
+//   - `listClaudeModels()` — claude CLI has no `--list-models`, so this
+//     returns the canonical 3-model fallback list tagged `source: 'fallback'`.
+//     A future claude release that adds a probe surface would update this.
+//   - `listAgyModels()` — probes via `.holicode/scripts/agy-exec.sh
+//     --list-models` (which itself falls back to `["gemini-3.5-flash"]`
+//     because agy 1.0.0 has no headless model surface).
+//   - `listCodexModels()` / `listOpenCodeModels()` — stubs returning
+//     `[]` until VIB-195 / VIB-196 land. The picker UI dims executors
+//     with no models (or no `supported: true` flag from the registry).
 
 import { resolve } from 'node:path';
 import { env } from './env.ts';
@@ -107,4 +114,31 @@ export function parseModelList(text: string): string[] {
 
 function fallback(): ModelInfo[] {
   return AGY_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
+}
+
+// VIB-197 — Claude model list. The `claude` CLI has no `--list-models`
+// (verified manually against the installed 1.x build), so we surface the
+// canonical 3-model allow-list as `source: 'fallback'`. This mirrors
+// `ALLOWED_MODELS` in `routes.ts`; the constants are kept in sync as a
+// follow-up — `ALLOWED_MODELS` is the security boundary, this is the UI
+// surface. A future probe-capable claude release would replace this.
+export const CLAUDE_FALLBACK_MODELS: readonly string[] = [
+  'claude-opus-4-7',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5-20251001',
+];
+
+export async function listClaudeModels(): Promise<ModelInfo[]> {
+  return CLAUDE_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
+}
+
+// VIB-197 — Codex and OpenCode stubs. Empty until VIB-195 / VIB-196 land
+// their adapters and a probe surface. The picker UI shows the executor
+// row dimmed when `models.length === 0 || !supported`.
+export async function listCodexModels(): Promise<ModelInfo[]> {
+  return [];
+}
+
+export async function listOpenCodeModels(): Promise<ModelInfo[]> {
+  return [];
 }

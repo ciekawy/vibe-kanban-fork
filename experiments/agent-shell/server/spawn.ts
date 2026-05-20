@@ -1,11 +1,18 @@
 import type { Subprocess } from 'bun';
 import { env } from './env.ts';
+import type { ExecutorName } from './executor-registry.ts';
 import { spawnAgy } from './spawn-agy.ts';
 
 export interface SpawnOpts {
   cwd: string;
   prompt: string;
   sessionId?: string;
+  // VIB-197 — per-session executor selector. When provided, wins over
+  // `env.executor`. The route layer always passes the session's stored
+  // executor field; the env path is preserved as the fallback default
+  // for unit tests and the legacy startup-time dev workflow (fresh
+  // sessions inherit `env.executor` if the body omits `executor`).
+  executor?: ExecutorName;
   // VIB-136 — per-turn overrides for `--model` / `--effort`. When set,
   // they win over the corresponding `CLAUDE_MODEL` / `CLAUDE_EFFORT`
   // env defaults. `effort: 'off'` is a sentinel meaning "drop the flag
@@ -63,10 +70,16 @@ export function spawnClaude(opts: SpawnOpts): SpawnHandle {
   // (default `claude`) → the existing real-Claude spawn. The function
   // name stays `spawnClaude` for caller compatibility (`routes.ts` and
   // tests import it); the dispatch happens inside.
+  //
+  // VIB-197 — per-session executor wins over `env.executor`. The route
+  // layer passes the session's stored executor on every spawn; the env
+  // default is the fallback for legacy callers (and is also what the
+  // route uses to seed a session when the create-body omits `executor`).
   if (env.mockFixture) {
     return spawnFromFixture(env.mockFixture);
   }
-  if (env.executor === 'agy') {
+  const executor = opts.executor ?? env.executor;
+  if (executor === 'agy') {
     return spawnAgy(opts);
   }
   return spawnRealClaude(opts);

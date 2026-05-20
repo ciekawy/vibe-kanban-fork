@@ -17,6 +17,11 @@ import {
   type VkApprovalRequest,
   type VkApprovalOutcome,
 } from "./runtime/useAgentShellRuntime.ts";
+import {
+  useExecutors,
+  type Executor,
+  type ExecutorName,
+} from "./runtime/useExecutors.ts";
 import { VkLiveProvider } from "./runtime/vkLiveContext.tsx";
 import { MessageList } from "./components/MessageList";
 import { Composer } from "./components/Composer";
@@ -41,6 +46,18 @@ import type { ContextUsageInfo } from "./runtime/types.ts";
 // `undefined`.
 const MODEL_STORAGE_KEY = "agent-shell-model";
 const EFFORT_STORAGE_KEY = "agent-shell-effort";
+// VIB-197 — persisted executor choice. `undefined` means "fall back to
+// the server's env default" (preserves the legacy
+// `AGENT_SHELL_EXECUTOR=...` workflow for users who never open the
+// picker). The POST `/api/sessions` body omits `executor` when the
+// stored value is `undefined`, so the server resolves via env.
+const EXECUTOR_STORAGE_KEY = "agent-shell-executor";
+const KNOWN_EXECUTOR_NAMES: readonly ExecutorName[] = [
+  "claude",
+  "agy",
+  "codex",
+  "opencode",
+];
 
 // VIB-183 — compact-chrome expand/collapse preference. Defaults to
 // collapsed so the header occupies <= 2 lines on first load (mobile
@@ -54,11 +71,12 @@ const CHROME_EXPANDED_STORAGE_KEY = "agent-shell-chrome-expanded";
 const READONLY_BANNER_DISMISSED_KEY = "agent-shell-banner-dismissed-readonly";
 const VK_LIVE_BANNER_DISMISSED_KEY = "agent-shell-banner-dismissed-vk-live";
 
-const MODEL_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "claude-opus-4-7", label: "Opus 4.7" },
-  { value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
-  { value: "claude-haiku-4-5-20251001", label: "Haiku 4.5" },
-];
+// VIB-197 — `MODEL_OPTIONS` removed (was the hardcoded Claude-only list
+// flagged in memory:feedback_dynamic_model_discovery.md). Models now
+// come from `GET /api/executors` per the active executor's runtime
+// probe. The RuntimeSelectorBanner renders the dropdown from
+// `executor.models[]`; missing/loading state hides the model selector
+// to avoid a flash of stale labels.
 
 const EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "off", label: "Off" },
@@ -82,6 +100,26 @@ function readStoredOverride(
     if (raw && allowed.includes(raw)) return raw;
   } catch {
     /* storage disabled — treat as no override */
+  }
+  return undefined;
+}
+
+// VIB-197 — read the stored executor choice without an allow-list check
+// against the runtime registry (which hasn't loaded yet at mount time).
+// We validate against the static `KNOWN_EXECUTOR_NAMES` set so a stale
+// stored value from a future schema bump can't slip through; the
+// runtime registry is consulted later when rendering the picker (a
+// stored `codex` value before VIB-195 lands surfaces as a dimmed/
+// disabled selection, which is the right UX).
+function readStoredExecutor(): ExecutorName | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(EXECUTOR_STORAGE_KEY);
+    if (raw && (KNOWN_EXECUTOR_NAMES as readonly string[]).includes(raw)) {
+      return raw as ExecutorName;
+    }
+  } catch {
+    /* storage disabled */
   }
   return undefined;
 }
@@ -156,12 +194,34 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
   // and the server falls back to its env default. This preserves the
   // pre-VIB-136 "no body fields → env defaults flow" path for every
   // untouched session.
-  const [model, setModelState] = useState<string | undefined>(() =>
-    readStoredOverride(
-      MODEL_STORAGE_KEY,
-      MODEL_OPTIONS.map((o) => o.value),
-    ),
+  // VIB-197 — executor registry is fetched once on mount; available
+  // models per executor come from this list. While loading, the model
+  // dropdown is suppressed (no flash of an empty or stale dropdown).
+  const { state: executorsState, executors } = useExecutors();
+
+  // VIB-197 — persisted executor choice (or `undefined` = let the
+  // server fall back to env). Validated against the static known-name
+  // list; runtime support/installed filtering happens at render time
+  // so a stored value for a not-yet-shipped executor still shows up
+  // (dimmed) in the picker.
+  const [executor, setExecutorState] = useState<ExecutorName | undefined>(
+    () => readStoredExecutor(),
   );
+
+  // VIB-197 — model state is unconstrained at load time (the registry
+  // is async). We accept any stored string; if the chosen executor
+  // doesn't expose that model id once the registry resolves, the
+  // RuntimeSelectorBanner shows a "(unknown) — pick a model" hint and
+  // POST /messages drops the override (server allow-list rejects it).
+  const [model, setModelState] = useState<string | undefined>(() => {
+    if (typeof window === "undefined") return undefined;
+    try {
+      const raw = window.localStorage.getItem(MODEL_STORAGE_KEY);
+      return raw && raw.length > 0 ? raw : undefined;
+    } catch {
+      return undefined;
+    }
+  });
   const [effort, setEffortState] = useState<string | undefined>(() =>
     readStoredOverride(
       EFFORT_STORAGE_KEY,
@@ -225,6 +285,46 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
       /* storage disabled — selection still applies for this tab */
     }
   }, []);
+  // VIB-197 — executor setter. Persists to localStorage so the next
+  // "New session" remount picks up the choice. Also clears any
+  // stored model that doesn't belong to the new executor — without
+  // this, a session created as `claude` with a Claude model id stored
+  // would carry that id into a new `agy` session and the dropdown
+  // would render in the "(unknown)" state on first paint until the
+  // user picks a fresh model.
+  const setExecutor = useCallback(
+    (next: ExecutorName | undefined) => {
+      setExecutorState(next);
+      if (typeof window === "undefined") return;
+      try {
+        if (next === undefined) {
+          window.localStorage.removeItem(EXECUTOR_STORAGE_KEY);
+        } else {
+          window.localStorage.setItem(EXECUTOR_STORAGE_KEY, next);
+        }
+        // Drop the stored model if it doesn't belong to the new
+        // executor. The check uses the in-memory registry, which is
+        // populated post-load — pre-load, we leave the value alone so
+        // a refresh that races with a quick toggle doesn't lose state.
+        if (next !== undefined && executorsState === "ready") {
+          const target = executors.find((e) => e.name === next);
+          const currentRaw =
+            window.localStorage.getItem(MODEL_STORAGE_KEY) ?? undefined;
+          if (
+            target !== undefined &&
+            currentRaw !== undefined &&
+            !target.models.some((m) => m.id === currentRaw)
+          ) {
+            window.localStorage.removeItem(MODEL_STORAGE_KEY);
+            setModelState(undefined);
+          }
+        }
+      } catch {
+        /* storage disabled */
+      }
+    },
+    [executors, executorsState],
+  );
 
   const {
     runtime,
@@ -241,7 +341,7 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
     vkLive,
     vkPendingApprovals,
     respondToApproval,
-  } = useAgentShellRuntime({ model, effort });
+  } = useAgentShellRuntime({ model, effort, executor });
 
   // "New session" path: best-effort DELETE the current session so the
   // server-side single-slot is freed before remount; the parent's key bump
@@ -363,6 +463,14 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
               showVkLiveBanner={showVkLiveBanner}
               onDismissReadOnly={dismissReadOnlyBanner}
               onDismissVkLive={dismissVkLiveBanner}
+              // VIB-197 — surface the active session's executor as a
+              // small badge in the header. Reads the user's pending
+              // selection (`executor`) which mirrors the bound
+              // session's executor once acquired. The badge is
+              // informational only — clicking it doesn't open a mid-
+              // session switch (deferred per spike-executor-picker).
+              executor={executor}
+              executors={executors}
             />
             {expanded && (
               <div
@@ -382,8 +490,12 @@ function AppShell({ onNewSession }: { onNewSession: () => void }) {
                   error={sseError}
                 />
                 <RuntimeSelectorBanner
+                  executors={executors}
+                  executorsState={executorsState}
+                  executor={executor}
                   model={model}
                   effort={effort}
+                  onExecutorChange={setExecutor}
                   onModelChange={setModel}
                   onEffortChange={setEffort}
                 />
@@ -454,6 +566,8 @@ function ChromeBar({
   showVkLiveBanner,
   onDismissReadOnly,
   onDismissVkLive,
+  executor,
+  executors,
 }: {
   sessionId: string | undefined;
   execStatus: ReturnType<typeof deriveExecutionStatus>;
@@ -465,7 +579,17 @@ function ChromeBar({
   showVkLiveBanner: boolean;
   onDismissReadOnly: () => void;
   onDismissVkLive: () => void;
+  // VIB-197 — executor info for the header badge. `executor === undefined`
+  // means "let server pick from env"; we still render the badge as
+  // `(default)` so the header signals the picker exists. `executors[]`
+  // gives us the human-readable label for the chosen exec.
+  executor: ExecutorName | undefined;
+  executors: Executor[];
 }) {
+  const executorLabel =
+    executor === undefined
+      ? "default"
+      : (executors.find((e) => e.name === executor)?.label ?? executor);
   const showSecondLine = showReadOnlyBanner || showVkLiveBanner;
   return (
     <header
@@ -487,6 +611,19 @@ function ChromeBar({
           status={execStatus}
           className="shell-exec-badge"
         />
+        {/* VIB-197 — executor badge. Read-only in v1: it surfaces which
+            CLI the active session is bound to, but does NOT open a
+            mid-session switch (deferred per spike-executor-picker.md).
+            The picker for the next session is in the expanded chrome's
+            RuntimeSelectorBanner. */}
+        <span
+          className="shell-executor-badge"
+          data-testid="shell-executor-badge"
+          data-executor={executor ?? "default"}
+          title={`Executor: ${executorLabel}`}
+        >
+          {executorLabel}
+        </span>
         <ContextUsageGauge
           info={contextUsage}
           className="shell-context-gauge"
@@ -1056,13 +1193,25 @@ function CwdBanner({
 const DEFAULT_OPTION_VALUE = "";
 
 function RuntimeSelectorBanner({
+  executors,
+  executorsState,
+  executor,
   model,
   effort,
+  onExecutorChange,
   onModelChange,
   onEffortChange,
 }: {
+  // VIB-197 — registry from useExecutors(). Used to derive the executor
+  // dropdown options + the per-executor model list. Detected-but-not-
+  // dispatchable rows (codex/opencode pre-VIB-195/196) appear with the
+  // `disabled` attribute so the user sees them but can't pick them.
+  executors: Executor[];
+  executorsState: "loading" | "ready" | "error";
+  executor: ExecutorName | undefined;
   model: string | undefined;
   effort: string | undefined;
+  onExecutorChange: (v: ExecutorName | undefined) => void;
   onModelChange: (v: string | undefined) => void;
   onEffortChange: (v: string | undefined) => void;
 }) {
@@ -1074,8 +1223,68 @@ function RuntimeSelectorBanner({
       const v = e.target.value;
       cb(v === DEFAULT_OPTION_VALUE ? undefined : v);
     };
+  const handleExecutorChange: ChangeEventHandler<HTMLSelectElement> = (
+    e,
+  ) => {
+    const v = e.target.value;
+    if (v === DEFAULT_OPTION_VALUE) {
+      onExecutorChange(undefined);
+      return;
+    }
+    if ((KNOWN_EXECUTOR_NAMES as readonly string[]).includes(v)) {
+      onExecutorChange(v as ExecutorName);
+    }
+  };
+  // VIB-197 — derive the active executor entry (or undefined while the
+  // registry is loading / errored / the chosen exec isn't known). The
+  // model dropdown reads its options from this entry's `models[]`.
+  const activeExecutor =
+    executor !== undefined
+      ? executors.find((e) => e.name === executor)
+      : undefined;
+  // Effort flag is Claude-only — show the dropdown only when the active
+  // executor is `claude` (or no choice = "Default (env)" which may also
+  // resolve to claude server-side). Other executors hide the row so the
+  // UI doesn't suggest a knob that has no effect.
+  const showEffort = executor === undefined || executor === "claude";
+  // Surface a hint if the stored model id isn't in the active
+  // executor's list (cross-executor leftover from a previous session).
+  const modelInList =
+    model === undefined ||
+    activeExecutor === undefined ||
+    activeExecutor.models.some((m) => m.id === model);
   return (
     <div className="runtime-banner" data-testid="runtime-banner">
+      <label className="runtime-banner-field">
+        <span className="runtime-banner-label">executor</span>
+        <select
+          className="runtime-banner-select"
+          value={executor ?? DEFAULT_OPTION_VALUE}
+          onChange={handleExecutorChange}
+          data-testid="runtime-banner-executor"
+          disabled={executorsState !== "ready"}
+        >
+          <option value={DEFAULT_OPTION_VALUE}>Default (env)</option>
+          {executors.map((e) => {
+            // Detected-but-unsupported (codex/opencode pre-adapter) AND
+            // missing-binary rows both disable the option but stay
+            // visible so the user can see "yes, the picker knows about
+            // codex; no, it isn't usable yet here".
+            const disabled = !e.installed || !e.supported;
+            const suffix = !e.installed
+              ? " (not installed)"
+              : !e.supported
+                ? " (coming soon)"
+                : "";
+            return (
+              <option key={e.name} value={e.name} disabled={disabled}>
+                {e.label}
+                {suffix}
+              </option>
+            );
+          })}
+        </select>
+      </label>
       <label className="runtime-banner-field">
         <span className="runtime-banner-label">model</span>
         <select
@@ -1083,32 +1292,57 @@ function RuntimeSelectorBanner({
           value={model ?? DEFAULT_OPTION_VALUE}
           onChange={handleChange(onModelChange)}
           data-testid="runtime-banner-model"
+          disabled={
+            executorsState !== "ready" ||
+            (activeExecutor !== undefined && activeExecutor.models.length === 0)
+          }
         >
           <option value={DEFAULT_OPTION_VALUE}>Default (env)</option>
-          {MODEL_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
+          {activeExecutor !== undefined
+            ? activeExecutor.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                </option>
+              ))
+            : // No executor chosen → show the union of all installed
+              // executors' models so the user can pick a model directly
+              // without flipping the executor selector first. The
+              // server's allow-list rejects mismatched combinations.
+              executors
+                .filter((e) => e.installed && e.supported)
+                .flatMap((e) =>
+                  e.models.map((m) => (
+                    <option key={`${e.name}::${m.id}`} value={m.id}>
+                      {m.id}
+                    </option>
+                  )),
+                )}
+          {!modelInList && model !== undefined ? (
+            <option value={model}>{model} (unknown — pick a model)</option>
+          ) : null}
         </select>
       </label>
-      <label className="runtime-banner-field">
-        <span className="runtime-banner-label">effort</span>
-        <select
-          className="runtime-banner-select"
-          value={effort ?? DEFAULT_OPTION_VALUE}
-          onChange={handleChange(onEffortChange)}
-          data-testid="runtime-banner-effort"
-        >
-          <option value={DEFAULT_OPTION_VALUE}>Default (env)</option>
-          {EFFORT_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <span className="runtime-banner-hint">applies on next turn</span>
+      {showEffort ? (
+        <label className="runtime-banner-field">
+          <span className="runtime-banner-label">effort</span>
+          <select
+            className="runtime-banner-select"
+            value={effort ?? DEFAULT_OPTION_VALUE}
+            onChange={handleChange(onEffortChange)}
+            data-testid="runtime-banner-effort"
+          >
+            <option value={DEFAULT_OPTION_VALUE}>Default (env)</option>
+            {EFFORT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <span className="runtime-banner-hint">
+        applies on next session (executor) / next turn (model, effort)
+      </span>
     </div>
   );
 }

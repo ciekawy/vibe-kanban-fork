@@ -83,6 +83,12 @@ export interface UseAgentShellRuntimeOpts {
   // (which would reset the message store).
   model?: string;
   effort?: string;
+  // VIB-197 — per-session executor. Forwarded ONLY on session create
+  // (POST /api/sessions); ignored once the session is acquired
+  // because mid-session switching isn't supported in v1 (see
+  // spike-executor-picker.md). `undefined` lets the server's env
+  // fallback take over.
+  executor?: string;
 }
 
 export interface UseAgentShellRuntimeResult {
@@ -485,10 +491,20 @@ export function useAgentShellRuntime(
     let aborted = false;
     void (async () => {
       try {
+        // VIB-197 — forward the executor choice when the caller has
+        // one set. Server falls back to env.executor when this field
+        // is absent (preserves the legacy `AGENT_SHELL_EXECUTOR=...`
+        // workflow). Omit the field entirely (don't send `null`) so
+        // the route's "missing vs explicit-undefined" branch picks the
+        // env-fallback path.
+        const sessionBody: Record<string, unknown> = { cwd };
+        if (opts.executor !== undefined) {
+          sessionBody.executor = opts.executor;
+        }
         const res = await fetch("/api/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cwd }),
+          body: JSON.stringify(sessionBody),
         });
         if (aborted) return;
         if (res.ok) {
@@ -585,6 +601,14 @@ export function useAgentShellRuntime(
     return () => {
       aborted = true;
     };
+    // VIB-197 — `opts.executor` is intentionally excluded from the dep
+    // array: it's a session-create-time choice, not a mid-session knob.
+    // Adding it would tear down + re-create the session on every UI
+    // toggle of the executor selector, which is the wrong UX (the
+    // user expects the selector to apply on the NEXT "New session",
+    // per the banner's hint text). The eslint rule is suppressed
+    // rather than satisfied to make the intent explicit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restorePhase, propSessionId, createdSessionId, cwd]);
 
   // ─── Step 2: SSE channel + reducer dispatch with reconnect/backoff. ──

@@ -105,6 +105,9 @@ describe('GET /api/sessions', () => {
     expect(list[0]).toEqual({
       id: ID_NEW,
       cwd: '/repo-new',
+      // VIB-197 — legacy fixtures omit `session_started.executor`; the
+      // summarizer defaults to `'claude'` for backwards compat.
+      executor: 'claude',
       started_at: 9_000,
       last_active_at: 9_000,
       turn_count: 0,

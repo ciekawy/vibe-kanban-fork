@@ -3,6 +3,7 @@ import type { SessionLog } from './log.ts';
 import type { SseChannel } from './sse.ts';
 import type { Emitter } from './agui.ts';
 import type { InboundMessage } from './mailbox.ts';
+import type { ExecutorName } from './executor-registry.ts';
 import type {
   RunStarted,
   RunFinished,
@@ -16,6 +17,12 @@ export type TurnOutcome = 'success' | 'failed' | 'cancelled';
 export interface Session {
   id: string;
   cwd: string;
+  // VIB-197 — executor selected at session-creation time. The route layer
+  // ensures this is one of `SUPPORTED_EXECUTORS` before acquiring the
+  // session; spawn dispatch (`spawnClaude`) reads it to pick the per-CLI
+  // adapter. Immutable for v1; mid-session switch is deferred to a
+  // follow-up issue (see spike-executor-picker.md).
+  executor: ExecutorName;
   status: SessionStatus;
   activeProc: SpawnHandle | undefined;
   currentRunId: string | undefined;
@@ -110,12 +117,21 @@ export function acquire(opts: {
   cwd: string;
   id: string;
   log: SessionLog;
+  // VIB-197 — the route resolves the executor (body override or env
+  // fallback) before calling `acquire` so the Session record carries
+  // the field from the first moment of its life. Optional in the
+  // signature so existing test fixtures (sessions-list, mailbox-routes,
+  // history-replay) keep working without seeding a value they don't
+  // care about; the default mirrors the pre-VIB-197 implicit `claude`
+  // behavior. No mid-session switch surface in v1.
+  executor?: ExecutorName;
 }): AcquireResult {
   if (current) return { kind: 'conflict', existing: current };
   const now = Date.now();
   const session: Session = {
     id: opts.id,
     cwd: opts.cwd,
+    executor: opts.executor ?? 'claude',
     status: 'ready',
     activeProc: undefined,
     currentRunId: undefined,

@@ -32,6 +32,11 @@ import { openSseChannel, type SseChannel } from './sse.ts';
 import { getVkSession, isVkSessionId, listVkSessions } from './vk-sessions.ts';
 import { replayVkSession } from './vk-replay.ts';
 import { startVkLiveConsumer } from './vk-live-consumer.ts';
+import {
+  isSupportedExecutor,
+  listExecutors,
+  type ExecutorName,
+} from './executor-registry.ts';
 import type { AgUiEvent, RunStarted } from '../shared/agui-types.ts';
 
 export function buildRoutes(): Hono {
@@ -50,10 +55,42 @@ export function buildRoutes(): Hono {
     c.json({ ok: true, version: env.version }),
   );
 
+  // VIB-197 — registry for the executor picker UI. Returns dynamic
+  // installed-status + per-executor models. The endpoint is cached at
+  // the binary-detection layer (process lifetime); a page reload
+  // forces a fresh stat round-trip via a server restart, which is the
+  // intended cadence for "I just installed codex, refresh the picker".
+  app.get('/api/executors', async (c) => {
+    const executors = await listExecutors();
+    return c.json({ executors });
+  });
+
   app.post('/api/sessions', async (c) => {
     const body = await safeJson(c);
     const cwd = typeof body?.cwd === 'string' ? body.cwd : '';
     if (!cwd) return c.json({ error: 'cwd_required' }, 400);
+
+    // VIB-197 — resolve the per-session executor. Body wins; env is the
+    // fallback default (preserves the legacy "AGENT_SHELL_EXECUTOR=agy
+    // bun run dev" workflow for fresh sessions where the picker hasn't
+    // posted a choice). An explicit unsupported value (e.g. `codex`
+    // before VIB-195 lands) is a hard 400 so the picker UI surfaces a
+    // clear error rather than silently downgrading.
+    let executor: ExecutorName;
+    if (body && 'executor' in body && body.executor !== undefined) {
+      if (!isSupportedExecutor(body.executor)) {
+        return c.json(
+          {
+            error: 'executor_not_supported',
+            executor: String(body.executor),
+          },
+          400,
+        );
+      }
+      executor = body.executor;
+    } else {
+      executor = env.executor;
+    }
 
     let isDir = false;
     try {
@@ -76,7 +113,7 @@ export function buildRoutes(): Hono {
     // request beat us), drop the orphan log file and return 409.
     const provisionalId = randomUUID();
     const log = await openLog(provisionalId);
-    const probe = acquire({ cwd, id: provisionalId, log });
+    const probe = acquire({ cwd, id: provisionalId, log, executor });
     if (probe.kind === 'conflict') {
       await log.close();
       try {
@@ -93,9 +130,20 @@ export function buildRoutes(): Hono {
       kind: 'session_started',
       cwd,
       id: probe.session.id,
+      // VIB-197 — pin the executor on the forensic JSONL so a
+      // reload-restore reads it back without inspecting the in-memory
+      // record. Carries through the existing replay path unchanged
+      // (the picker UI also reads it from the GET /api/sessions/:id
+      // response below).
+      executor: probe.session.executor,
     });
     return c.json(
-      { session_id: probe.session.id, cwd, status: probe.session.status },
+      {
+        session_id: probe.session.id,
+        cwd,
+        status: probe.session.status,
+        executor: probe.session.executor,
+      },
       201,
     );
   });
@@ -195,6 +243,10 @@ export function buildRoutes(): Hono {
         session_id: s.id,
         cwd: s.cwd,
         status: s.status,
+        // VIB-197 — surface the session's executor so the UI can render
+        // the badge for both live (this branch) and disk-only sessions
+        // (the fallback summary path further down).
+        executor: s.executor,
         currentRunId: s.currentRunId,
         lastActivityAt: s.lastActivityAt,
         logPath: s.log.path,
@@ -211,6 +263,11 @@ export function buildRoutes(): Hono {
         session_id: summary.id,
         cwd: summary.cwd,
         status: summary.status,
+        // VIB-197 — surface the executor pinned at session-creation time.
+        // `executor` defaults to `claude` when the JSONL was created
+        // pre-VIB-197 (legacy sessions had no executor field); the
+        // summarizer's coalesce mirrors this.
+        executor: summary.executor,
         currentRunId: null,
         lastActivityAt: summary.last_active_at,
         logPath: diskPath,
@@ -1269,6 +1326,9 @@ async function runTurn(
         prompt: text,
         sessionId: s.id,
         resume,
+        // VIB-197 — per-session executor wins over env.executor in the
+        // spawn dispatch.
+        executor: s.executor,
         // VIB-136 — per-turn `--model` / `--effort` overrides forwarded
         // from the request body. Already validated against the
         // allow-list at the route entry; passing `undefined` for
@@ -1498,6 +1558,12 @@ async function readHistoricalAguiEvents(
 interface SessionSummary {
   id: string;
   cwd: string;
+  // VIB-197 — executor pinned at session-creation time. Reads from the
+  // `session_started.executor` JSONL field; defaults to `'claude'` for
+  // pre-VIB-197 sessions (those JSONL lines had no executor field).
+  // Optional because VK-imported rows (read-only, foreign install) don't
+  // expose this; the picker UI hides the badge for those rows.
+  executor?: ExecutorName;
   started_at: number;
   last_active_at: number;
   turn_count: number;
@@ -1575,6 +1641,7 @@ async function summarizeSessionFile(
     return undefined;
   }
   let cwd: string | undefined;
+  let executor: ExecutorName = 'claude';
   let started_at = 0;
   let last_active_at = 0;
   let turn_count = 0;
@@ -1600,6 +1667,12 @@ async function summarizeSessionFile(
     if (t > last_active_at) last_active_at = t;
     if (parsed.kind === 'session_started') {
       if (typeof parsed.cwd === 'string') cwd = parsed.cwd;
+      // VIB-197 — read the pinned executor. Legacy sessions written
+      // before VIB-197 omit this field; the `'claude'` default
+      // initialised above covers them.
+      if (isSupportedExecutor(parsed.executor)) {
+        executor = parsed.executor;
+      }
       if (started_at === 0) started_at = t;
     } else if (parsed.kind === 'turn_summary') {
       turn_count += 1;
@@ -1622,6 +1695,7 @@ async function summarizeSessionFile(
   return {
     id,
     cwd,
+    executor,
     started_at,
     last_active_at,
     turn_count,

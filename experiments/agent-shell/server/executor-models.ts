@@ -132,13 +132,59 @@ export async function listClaudeModels(): Promise<ModelInfo[]> {
   return CLAUDE_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
 }
 
-// VIB-197 — Codex and OpenCode stubs. Empty until VIB-195 / VIB-196 land
-// their adapters and a probe surface. The picker UI shows the executor
-// row dimmed when `models.length === 0 || !supported`.
+// VIB-197 — Codex stub. Empty until VIB-195 lands its adapter and a probe
+// surface. The picker UI shows the executor row dimmed when
+// `models.length === 0 || !supported`.
 export async function listCodexModels(): Promise<ModelInfo[]> {
   return [];
 }
 
+// VIB-196 — opencode model probe + fallback. The wrapper's --list-models
+// mode forwards `opencode models` verbatim (newline-delimited
+// `<provider>/<model>` ids). Probe failures (binary missing, non-zero
+// exit, empty output) fall through to OPENCODE_FALLBACK_MODELS so the
+// UI picker still has a usable list. Named `listOpenCodeModels` (capital C)
+// to match registry import contract from VIB-197.
+export const OPENCODE_FALLBACK_MODELS: readonly string[] = [
+  'openai/gpt-5.4-mini',
+  'openai/gpt-5.4',
+  'anthropic/claude-opus-4-7',
+  'anthropic/claude-sonnet-4-6',
+];
+
+function defaultOpencodeWrapperPath(): string {
+  return resolve(
+    import.meta.dir,
+    '..',
+    '..',
+    '..',
+    '.holicode/scripts/opencode-exec.sh',
+  );
+}
+
 export async function listOpenCodeModels(): Promise<ModelInfo[]> {
-  return [];
+  const wrapper = env.opencodeWrapper ?? defaultOpencodeWrapperPath();
+  try {
+    const proc = Bun.spawn([wrapper, '--list-models'], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const text = await new Response(proc.stdout as ReadableStream<Uint8Array>)
+      .text()
+      .catch(() => '');
+    const exitCode = await proc.exited;
+    if (exitCode !== 0) {
+      return opencodeFallback();
+    }
+    const ids = parseModelList(text);
+    if (ids.length === 0) return opencodeFallback();
+    return ids.map((id) => ({ id, source: 'probe' }));
+  } catch {
+    return opencodeFallback();
+  }
+}
+
+function opencodeFallback(): ModelInfo[] {
+  return OPENCODE_FALLBACK_MODELS.map((id) => ({ id, source: 'fallback' }));
+}
 }

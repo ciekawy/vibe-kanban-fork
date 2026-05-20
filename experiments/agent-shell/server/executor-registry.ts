@@ -83,9 +83,8 @@ function buildSpecs(): ExecutorSpec[] {
     },
     {
       name: 'opencode',
-      // Pending VIB-196 — flip `supported: true` when the adapter lands.
       label: 'OpenCode',
-      supported: false,
+      supported: true,
       binary: 'opencode',
       listModels: listOpenCodeModels,
     },

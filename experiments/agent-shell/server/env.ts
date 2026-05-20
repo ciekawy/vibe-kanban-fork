@@ -75,13 +75,21 @@ export const env = {
   get claudeBin(): string {
     return process.env.CLAUDE_BIN ?? 'claude';
   },
-  // VIB-191 — executor selector. `claude` (default) keeps the existing
-  // Claude Code path unchanged. `agy` swaps in the Antigravity CLI via
-  // `.holicode/scripts/agy-exec.sh`. Unknown / empty values fall back to
-  // `claude` so a typo can't break the live deployment.
-  get executor(): 'claude' | 'agy' {
+  // VIB-191 / VIB-196 — executor selector. `claude` (default) keeps the
+  // existing Claude Code path unchanged. `agy` swaps in the Antigravity
+  // CLI via `.holicode/scripts/agy-exec.sh` (VIB-191). `opencode` swaps
+  // in the sst/opencode CLI via `.holicode/scripts/opencode-exec.sh`
+  // (VIB-196). Unknown / empty values fall back to `claude` so a typo
+  // can't break the live deployment.
+  //
+  // Sibling VIB-195 (Codex adapter) will add `'codex'` to the same
+  // literal union at merge time. Coordinated at the env-var contract
+  // level — no overlap in dispatch cases.
+  get executor(): 'claude' | 'agy' | 'opencode' {
     const raw = (process.env.AGENT_SHELL_EXECUTOR ?? '').toLowerCase().trim();
-    return raw === 'agy' ? 'agy' : 'claude';
+    if (raw === 'agy') return 'agy';
+    if (raw === 'opencode') return 'opencode';
+    return 'claude';
   },
   // VIB-191 — override path to the agy wrapper script. Defaults to the
   // repo-relative `.holicode/scripts/agy-exec.sh` (resolved in `spawn-agy.ts`).
@@ -100,6 +108,34 @@ export const env = {
     const raw = process.env.AGENT_SHELL_AGY_BRAIN_DIR;
     if (raw === undefined || raw === '') return undefined;
     return raw;
+  },
+  // VIB-196 — override path to the opencode wrapper script. Defaults
+  // to the repo-relative `.holicode/scripts/opencode-exec.sh` (resolved
+  // in `spawn-opencode.ts`). Set to an absolute path for tests that
+  // need a stub.
+  get opencodeWrapper(): string | undefined {
+    const raw = process.env.OPENCODE_WRAPPER;
+    if (raw === undefined || raw === '') return undefined;
+    return raw;
+  },
+  // VIB-196 — default opencode model (provider-namespaced, e.g.
+  // `openai/gpt-5.4-mini`, `anthropic/claude-opus-4-7`,
+  // `google-vertex/claude-sonnet-4-6@default`). Per-turn `opts.model`
+  // from the UI selector wins over this. Undefined → no `--model`
+  // flag passed; opencode's per-host default applies.
+  get opencodeModel(): string | undefined {
+    const raw = process.env.OPENCODE_MODEL;
+    if (raw === undefined || raw === '') return undefined;
+    return raw;
+  },
+  // VIB-196 — opt-in `--thinking` passthrough. When true, the wrapper
+  // adds `--thinking` so OpenCode emits `reasoning` events. Mirrors
+  // Claude's `--effort` knob role — without it, OpenCode skips
+  // reasoning surface for trivial prompts.
+  get opencodeThinking(): boolean {
+    const raw = process.env.OPENCODE_THINKING;
+    if (raw === undefined || raw === '') return false;
+    return ['1', 'true', 'yes', 'on'].includes(raw.toLowerCase());
   },
   // VIB-193 — override the dir-discovery timeout for the agy
   // transcript-tail. Defaults to `DEFAULT_DISCOVERY_TIMEOUT_MS` (8000ms,

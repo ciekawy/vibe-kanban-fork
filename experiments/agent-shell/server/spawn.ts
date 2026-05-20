@@ -2,6 +2,7 @@ import type { Subprocess } from 'bun';
 import { env } from './env.ts';
 import type { ExecutorName } from './executor-registry.ts';
 import { spawnAgy } from './spawn-agy.ts';
+import { spawnOpencode } from './spawn-opencode.ts';
 
 export interface SpawnOpts {
   cwd: string;
@@ -81,6 +82,9 @@ export function spawnClaude(opts: SpawnOpts): SpawnHandle {
   const executor = opts.executor ?? env.executor;
   if (executor === 'agy') {
     return spawnAgy(opts);
+  }
+  if (env.executor === 'opencode') {
+    return spawnOpencode(opts);
   }
   return spawnRealClaude(opts);
 }

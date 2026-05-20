@@ -1,11 +1,14 @@
-// VIB-191 / VIB-193 — Antigravity CLI (`agy`) executor adapter unit tests.
+// VIB-191 / VIB-193 / VIB-194 — Antigravity CLI (`agy`) executor adapter
+// unit tests.
 //
 // Scope: pure functions (parseModelList, synthesiseAguiStream,
 // synthesiseStream) + the listAgyModels fallback path via a stub
 // wrapper script + the VIB-193 transcript-tail wiring against a stub
-// brain dir. The real `agy` binary is NOT exercised here; that's
-// covered by the manual smoke test (deferred behind auth gate — see
-// spike-eventsource-abstraction.md §2.3).
+// brain dir + the VIB-194 full-event-mapping regression against real
+// agy 1.0.0 transcripts. The real `agy` binary is NOT exercised here;
+// that's covered by the manual smoke test (deferred behind auth gate
+// — see spike-eventsource-abstraction.md §2.3 and the live-smoke notes
+// at the bottom of `agy-transcript-MAPPING.md`).
 
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
@@ -477,6 +480,250 @@ describe('VIB-193 synthesiseStream — transcript-tail happy path', () => {
       expect(last.subtype).toBe('error');
       expect(last.is_error).toBe(true);
       expect(last.result).toContain('auth failed');
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// VIB-194 — full event mapping regression. Two real agy 1.0.0
+// transcripts captured 2026-05-20 (worker validation) — kept verbatim
+// under `test/fixtures/agy/real-*.transcript.jsonl`. These cover the
+// two regression scenarios called out in the VIB-194 issue body:
+//
+//   - `real-rich-thinking`  (79 events, 37 tool calls, 12 thinking)
+//   - `real-zero-thinking`  (33 events, 15 tool calls, 0 thinking)
+//
+// We synth the transcript through `synthesiseStream` and assert on the
+// downstream JSONL shape — that is, that the parser produces the
+// Claude-equivalent stream-json events (`tool_use` content blocks +
+// `input_json_delta` + `tool_result` user lines + thinking_delta +
+// text_delta) the existing Emitter turns into AG-UI events.
+
+describe('VIB-194 full event mapping — real agy transcript regression', () => {
+  async function collectLines(stream: AsyncIterable<Uint8Array>): Promise<string[]> {
+    let out = '';
+    const dec = new TextDecoder();
+    for await (const chunk of stream) out += dec.decode(chunk, { stream: true });
+    out += dec.decode();
+    return out.split('\n').filter((l) => l.length > 0);
+  }
+
+  async function runFixture(fixtureName: string): Promise<{
+    lines: string[];
+    events: Array<Record<string, unknown>>;
+  }> {
+    const scratch = await mkdtemp(join(tmpdir(), 'vib194-real-'));
+    const startedAt = Date.now();
+    const fixture = await Bun.file(
+      join(import.meta.dir, 'fixtures/agy', fixtureName),
+    ).text();
+    const writerDone = (async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      const dir = join(scratch, 'turn-uuid');
+      await mkdir(join(dir, '.system_generated/logs'), { recursive: true });
+      await writeFile(join(dir, AGY_TRANSCRIPT_REL_PATH), fixture, 'utf8');
+    })();
+    const exited = writerDone.then(() => 0);
+    try {
+      const lines = await collectLines(
+        synthesiseStream({
+          brainRoot: scratch,
+          startedAt,
+          messageId: 'agy-real',
+          exited,
+          stdoutText: async () => '',
+          stderrTail: () => '',
+          isCancelled: () => false,
+        }),
+      );
+      const events = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+      return { lines, events };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+
+  function contentBlockType(ev: Record<string, unknown>): string | undefined {
+    const e = ev.event as { content_block?: { type?: unknown } } | undefined;
+    return typeof e?.content_block?.type === 'string' ? e.content_block.type : undefined;
+  }
+  function deltaType(ev: Record<string, unknown>): string | undefined {
+    const e = ev.event as { delta?: { type?: unknown } } | undefined;
+    return typeof e?.delta?.type === 'string' ? e.delta.type : undefined;
+  }
+  function eventType(ev: Record<string, unknown>): string | undefined {
+    const e = ev.event as { type?: unknown } | undefined;
+    return typeof e?.type === 'string' ? e.type : undefined;
+  }
+
+  it('real-rich-thinking (f592e6e3): 37 tool calls + 12 thinking blocks + final text', async () => {
+    const { events } = await runFixture('real-rich-thinking.transcript.jsonl');
+
+    // Exactly one host message bracket pair.
+    const messageStarts = events.filter((e) => eventType(e) === 'message_start').length;
+    const messageStops = events.filter((e) => eventType(e) === 'message_stop').length;
+    expect(messageStarts).toBe(1);
+    expect(messageStops).toBe(1);
+
+    // Exactly one `result/success` terminator at the end.
+    const last = events[events.length - 1]!;
+    expect(last.type).toBe('result');
+    expect((last as { subtype: string }).subtype).toBe('success');
+
+    // 37 tool_use content blocks (one per dispatched call).
+    const toolStarts = events.filter((e) => contentBlockType(e) === 'tool_use');
+    expect(toolStarts.length).toBe(37);
+    // Each carries a stable id + name.
+    for (const ev of toolStarts) {
+      const cb = (ev.event as { content_block: { id: string; name: string } }).content_block;
+      expect(cb.id.startsWith('agy-tc-')).toBe(true);
+      expect(cb.name.length).toBeGreaterThan(0);
+    }
+    // Each tool dispatch carries an `input_json_delta` with the args.
+    const inputJsonDeltas = events.filter((e) => deltaType(e) === 'input_json_delta');
+    expect(inputJsonDeltas.length).toBe(37);
+
+    // 37 tool_result `user` lines — one per dispatch.
+    const toolResults = events.filter((e) => e.type === 'user');
+    expect(toolResults.length).toBe(37);
+    for (const ev of toolResults) {
+      const blocks = (
+        (ev as { message: { content: Array<Record<string, unknown>> } }).message.content
+      );
+      expect(blocks[0]!.type).toBe('tool_result');
+      expect(typeof blocks[0]!.tool_use_id).toBe('string');
+      expect((blocks[0]!.tool_use_id as string).startsWith('agy-tc-')).toBe(true);
+    }
+
+    // 12 thinking blocks (the spike's exact non-empty-thinking count
+    // for this turn).
+    const thinkingStarts = events.filter((e) => contentBlockType(e) === 'thinking');
+    expect(thinkingStarts.length).toBe(12);
+    // At least 12 thinking_delta events (one per chunkText slice;
+    // each thinking text is well under MAX_DELTA_CHARS so exactly 12).
+    const thinkingDeltas = events.filter((e) => deltaType(e) === 'thinking_delta');
+    expect(thinkingDeltas.length).toBeGreaterThanOrEqual(12);
+
+    // Text blocks: at least one for the final assistant message, plus
+    // any interleaved PLANNER_RESPONSE-with-content steps. This
+    // transcript has one intermediate text step (step 7) plus the
+    // final text step (step 79) = 2 text blocks. The Emitter
+    // collapses both into one continuous text bubble per the reducer
+    // contract (agui.ts §6.3) so the user still sees one assistant
+    // message body.
+    const textStarts = events.filter((e) => contentBlockType(e) === 'text');
+    expect(textStarts.length).toBe(2);
+    const textDeltas = events.filter((e) => deltaType(e) === 'text_delta');
+    expect(textDeltas.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('real-zero-thinking (643def8a): 15 tool calls + final text, NO thinking, UI never blank', async () => {
+    const { events } = await runFixture('real-zero-thinking.transcript.jsonl');
+
+    // One host bracket pair, one success result.
+    const messageStarts = events.filter((e) => eventType(e) === 'message_start').length;
+    const messageStops = events.filter((e) => eventType(e) === 'message_stop').length;
+    expect(messageStarts).toBe(1);
+    expect(messageStops).toBe(1);
+
+    // 15 tool dispatches.
+    const toolStarts = events.filter((e) => contentBlockType(e) === 'tool_use');
+    expect(toolStarts.length).toBe(15);
+    const toolResults = events.filter((e) => e.type === 'user');
+    expect(toolResults.length).toBe(15);
+
+    // ZERO thinking events — this is the regression: a real agy turn
+    // can have NO thinking and the UI still needs to show tool-call
+    // progression rather than a blank spinner. We assert that
+    // content_block_start{tool_use} appears BEFORE message_stop —
+    // i.e. the UI gets tool cards as the turn runs.
+    const thinkingStarts = events.filter((e) => contentBlockType(e) === 'thinking');
+    expect(thinkingStarts.length).toBe(0);
+    const thinkingDeltas = events.filter((e) => deltaType(e) === 'thinking_delta');
+    expect(thinkingDeltas.length).toBe(0);
+
+    // First user-visible event after message_start is the first tool
+    // dispatch — proves the UI gets progress immediately, not at
+    // end-of-turn.
+    const messageStartIdx = events.findIndex((e) => eventType(e) === 'message_start');
+    const firstToolIdx = events.findIndex((e) => contentBlockType(e) === 'tool_use');
+    expect(firstToolIdx).toBeGreaterThan(messageStartIdx);
+    expect(firstToolIdx).toBeLessThan(messageStartIdx + 3); // immediately after the lazy open
+
+    // Final text block.
+    const textStarts = events.filter((e) => contentBlockType(e) === 'text');
+    expect(textStarts.length).toBe(1);
+  });
+
+  it('caps oversized tool_result content to MAX_TOOL_RESULT_CHARS', async () => {
+    // Construct a tiny transcript: 1 dispatch + 1 huge result.
+    const scratch = await mkdtemp(join(tmpdir(), 'vib194-cap-'));
+    try {
+      const huge = 'A'.repeat(512 * 1024); // 512 KiB > 256 KiB cap
+      const transcript = [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          status: 'DONE',
+          content: 'go',
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'run_command', args: { Command: '"yes"' } }],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'RUN_COMMAND',
+          status: 'DONE',
+          content: huge,
+        }),
+        JSON.stringify({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: 'done',
+        }),
+        '',
+      ].join('\n');
+
+      const startedAt = Date.now();
+      const writerDone = (async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        const dir = join(scratch, 'turn-uuid');
+        await mkdir(join(dir, '.system_generated/logs'), { recursive: true });
+        await writeFile(join(dir, AGY_TRANSCRIPT_REL_PATH), transcript, 'utf8');
+      })();
+      const exited = writerDone.then(() => 0);
+
+      const lines = await collectLines(
+        synthesiseStream({
+          brainRoot: scratch,
+          startedAt,
+          messageId: 'agy-cap',
+          exited,
+          stdoutText: async () => '',
+          stderrTail: () => '',
+          isCancelled: () => false,
+        }),
+      );
+      const events = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+      const toolResults = events.filter((e) => e.type === 'user');
+      expect(toolResults.length).toBe(1);
+      const content = (
+        toolResults[0] as {
+          message: { content: Array<{ content: string }> };
+        }
+      ).message.content[0]!.content;
+      expect(content.length).toBeLessThan(huge.length);
+      expect(content.endsWith('[…truncated]')).toBe(true);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

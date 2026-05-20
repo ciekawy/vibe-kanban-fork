@@ -130,7 +130,7 @@ describe('stdoutStreamSource', () => {
   });
 });
 
-describe('agy parseLine (makeAgyLineParser)', () => {
+describe('agy parseLine (makeAgyLineParser) — VIB-194 full event mapping', () => {
   const baseState = (): ParseState => ({
     messageId: 'agy-test',
     messageStarted: false,
@@ -138,7 +138,16 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     emittedAny: false,
   });
 
-  it('emits message_start + thinking_delta + text_delta for a PLANNER_RESPONSE', () => {
+  function typesOf(events: Array<{ type: string; event?: { type: string; delta?: { type?: string }; content_block?: { type?: string } } }>): string[] {
+    return events.map((e) => {
+      if (e.type === 'user') return 'user';
+      const cb = e.event?.content_block?.type;
+      const dt = e.event?.delta?.type;
+      return cb ?? dt ?? e.event?.type ?? e.type;
+    });
+  }
+
+  it('emits message_start + thinking-block + text-block for a PLANNER_RESPONSE with thinking + content', () => {
     const line = JSON.stringify({
       step_index: 2,
       source: 'MODEL',
@@ -151,20 +160,24 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     const state = baseState();
     const events = parseJsonl([...parse(line, state)]) as Array<{
       type: string;
-      event?: { type: string; delta?: { type?: string } };
+      event?: { type: string; delta?: { type?: string }; content_block?: { type?: string } };
     }>;
     expect(state.messageStarted).toBe(true);
-    expect(state.textBlockOpened).toBe(true);
     expect(state.emittedAny).toBe(true);
-    // Order: message_start, thinking_delta, content_block_start, text_delta
-    expect(events.map((e) => e.event?.type ?? e.type)).toEqual([
+    // textBlockOpened toggles back to false after the block closes
+    // within the same step — see emitPlannerResponse in agy-transcript.ts.
+    expect(state.textBlockOpened).toBe(false);
+    // Order per agy-transcript-MAPPING.md: thinking block first, then
+    // text block. Each block has its own start / delta / stop bracket.
+    expect(typesOf(events)).toEqual([
       'message_start',
-      'content_block_delta',
-      'content_block_start',
-      'content_block_delta',
+      'thinking',
+      'thinking_delta',
+      'content_block_stop',
+      'text',
+      'text_delta',
+      'content_block_stop',
     ]);
-    expect(events[1]!.event!.delta!.type).toBe('thinking_delta');
-    expect(events[3]!.event!.delta!.type).toBe('text_delta');
   });
 
   it('skips USER_INPUT lines (those carry our own prompt)', () => {
@@ -183,24 +196,114 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     expect(state.emittedAny).toBe(false);
   });
 
-  it('skips tool-result types (GENERIC, LIST_DIRECTORY, RUN_COMMAND, MCP_TOOL) — out of scope today', () => {
+  it('emits a tool_use content block + result-line pair for a dispatched tool call', () => {
     const parse = makeAgyLineParser();
     const state = baseState();
-    for (const type of ['GENERIC', 'LIST_DIRECTORY', 'RUN_COMMAND', 'MCP_TOOL', 'VIEW_FILE', 'GREP_SEARCH', 'CODE_ACTION']) {
-      const line = JSON.stringify({
-        step_index: 3,
-        source: 'MODEL',
-        type,
-        status: 'DONE',
-        content: 'ignored',
-      });
-      const events = [...parse(line, state)];
-      expect(events.length).toBe(0);
-    }
-    expect(state.emittedAny).toBe(false);
+    const dispatch = parseJsonl([
+      ...parse(
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'list_dir', args: { DirectoryPath: '"/tmp"' } }],
+        }),
+        state,
+      ),
+    ]) as Array<{
+      type: string;
+      event?: { type: string; delta?: { type?: string; partial_json?: string }; content_block?: { type?: string; id?: string; name?: string } };
+    }>;
+    const result = parseJsonl([
+      ...parse(
+        JSON.stringify({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'LIST_DIRECTORY',
+          status: 'DONE',
+          content: 'dir contents…',
+        }),
+        state,
+      ),
+    ]) as Array<{
+      type: string;
+      message?: { content?: Array<{ type?: string; tool_use_id?: string; content?: string }> };
+    }>;
+    expect(typesOf(dispatch)).toEqual([
+      'message_start',
+      'tool_use',
+      'input_json_delta',
+      'content_block_stop',
+    ]);
+    const toolBlock = dispatch[1]!.event!.content_block!;
+    expect(toolBlock.type).toBe('tool_use');
+    expect(toolBlock.name).toBe('list_dir');
+    expect(toolBlock.id!.startsWith('agy-tc-')).toBe(true);
+    expect(dispatch[2]!.event!.delta!.partial_json).toContain('"DirectoryPath"');
+    // Result line is a `user` envelope carrying the tool_result block
+    // with a matching tool_use_id.
+    expect(result.length).toBe(1);
+    expect(result[0]!.type).toBe('user');
+    const block = result[0]!.message!.content![0]!;
+    expect(block.type).toBe('tool_result');
+    expect(block.tool_use_id).toBe(toolBlock.id);
+    expect(block.content).toBe('dir contents…');
   });
 
-  it('emits ONLY thinking when a PLANNER_RESPONSE has no content (tool-dispatch step)', () => {
+  it('emits a tool result for ERROR-status results too (the user must see failures)', () => {
+    const parse = makeAgyLineParser();
+    const state = baseState();
+    // Dispatch first
+    void [
+      ...parse(
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'list_dir', args: {} }],
+        }),
+        state,
+      ),
+    ];
+    const errResult = parseJsonl([
+      ...parse(
+        JSON.stringify({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'LIST_DIRECTORY',
+          status: 'ERROR',
+          content: 'Permission denied',
+        }),
+        state,
+      ),
+    ]) as Array<{ type: string; message?: { content?: Array<{ content?: string }> } }>;
+    expect(errResult.length).toBe(1);
+    expect(errResult[0]!.type).toBe('user');
+    expect(errResult[0]!.message!.content![0]!.content).toBe('Permission denied');
+  });
+
+  it('silently drops a tool result with no pending dispatch (defensive)', () => {
+    const parse = makeAgyLineParser();
+    const state = baseState();
+    // No PLANNER_RESPONSE-with-tool_calls before this — pendingResults FIFO is empty.
+    const events = [...parse(
+      JSON.stringify({
+        step_index: 3,
+        source: 'MODEL',
+        type: 'LIST_DIRECTORY',
+        status: 'DONE',
+        content: 'dangling',
+      }),
+      state,
+    )];
+    // Lazy message_start fires (first MODEL line), but no tool_result
+    // synthesised — the Emitter would otherwise emit a ToolCallResult
+    // with an unknown id.
+    expect(events.length).toBe(1);
+  });
+
+  it('emits thinking + tool_use blocks (no text block) when PLANNER_RESPONSE has thinking + tool_calls', () => {
     const line = JSON.stringify({
       source: 'MODEL',
       type: 'PLANNER_RESPONSE',
@@ -210,40 +313,63 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     });
     const parse = makeAgyLineParser();
     const state = baseState();
-    const events = parseJsonl([...parse(line, state)]) as Array<{ event?: { type: string; delta?: { type: string } } }>;
-    expect(events.length).toBe(2); // message_start + thinking_delta
-    expect(events[0]!.event!.type).toBe('message_start');
-    expect(events[1]!.event!.delta!.type).toBe('thinking_delta');
+    const events = parseJsonl([...parse(line, state)]) as Array<{ type: string; event?: { type: string; delta?: { type?: string }; content_block?: { type?: string } } }>;
+    expect(typesOf(events)).toEqual([
+      'message_start',
+      'thinking',
+      'thinking_delta',
+      'content_block_stop',
+      'tool_use',
+      'input_json_delta',
+      'content_block_stop',
+    ]);
     expect(state.textBlockOpened).toBe(false);
   });
 
-  it('emits NOTHING for a PLANNER_RESPONSE with only tool_calls (no thinking, no content) — round-1 fix', () => {
-    // Without this guard, message_start lands with no following delta,
-    // emittedAny stays false, and synthesiseStream double-emits via the
-    // fallback branch. Round-1 review finding #1 corollary.
+  it('emits ONLY tool_use events for a PLANNER_RESPONSE with only tool_calls (no thinking, no content)', () => {
+    // VIB-194: tool dispatches alone are now first-class UI surface.
+    // The old "emit nothing" behaviour (VIB-193 round-1 #1) was a
+    // workaround for the missing tool-call surface — VIB-194 replaces
+    // it with the proper surface.
     const line = JSON.stringify({
       source: 'MODEL',
       type: 'PLANNER_RESPONSE',
       status: 'DONE',
-      tool_calls: [{ name: 'list_dir', args: {} }],
+      tool_calls: [{ name: 'list_dir', args: { Path: '"/tmp"' } }],
     });
     const parse = makeAgyLineParser();
     const state = baseState();
-    const events = [...parse(line, state)];
-    expect(events.length).toBe(0);
-    expect(state.messageStarted).toBe(false);
-    expect(state.emittedAny).toBe(false);
+    const events = parseJsonl([...parse(line, state)]) as Array<{ type: string; event?: { type: string; delta?: { type?: string }; content_block?: { type?: string } } }>;
+    expect(typesOf(events)).toEqual([
+      'message_start',
+      'tool_use',
+      'input_json_delta',
+      'content_block_stop',
+    ]);
+    expect(state.messageStarted).toBe(true);
+    expect(state.emittedAny).toBe(true);
   });
 
-  it('subsequent visible-content steps reuse the open text block (no second content_block_start)', () => {
+  it('each PLANNER_RESPONSE with visible-content opens its own text block (Emitter collapses on the AG-UI side)', () => {
     const parse = makeAgyLineParser();
     const state = baseState();
-    const a = parseJsonl([...parse(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'first' }), state)]) as Array<{ event?: { type: string } }>;
-    const b = parseJsonl([...parse(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'second' }), state)]) as Array<{ event?: { type: string } }>;
-    const typesA = a.map((e) => e.event!.type);
-    const typesB = b.map((e) => e.event!.type);
-    expect(typesA).toEqual(['message_start', 'content_block_start', 'content_block_delta']);
-    expect(typesB).toEqual(['content_block_delta']); // ONLY the delta
+    const a = parseJsonl([...parse(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'first' }), state)]) as Array<{ type: string; event?: { type: string; delta?: { type?: string }; content_block?: { type?: string } } }>;
+    const b = parseJsonl([...parse(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'second' }), state)]) as Array<{ type: string; event?: { type: string; delta?: { type?: string }; content_block?: { type?: string } } }>;
+    expect(typesOf(a)).toEqual([
+      'message_start',
+      'text',
+      'text_delta',
+      'content_block_stop',
+    ]);
+    // Second step: NO message_start (already opened); opens its own
+    // text content block. The Emitter (agui.ts §6.3) collapses all
+    // text deltas under one host id into one continuous text bubble,
+    // so the user still sees one assistant message body.
+    expect(typesOf(b)).toEqual([
+      'text',
+      'text_delta',
+      'content_block_stop',
+    ]);
   });
 
   it('ignores non-JSON lines without tearing down the stream', () => {
@@ -252,11 +378,9 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     // A bare non-JSON line — should produce nothing, but later valid lines still parse.
     expect([...parse('not json at all', state)].length).toBe(0);
     expect(state.messageStarted).toBe(false);
-    // Subsequent line parses fine — but agyState marked incompatible by the bad JSON sniff. The intent
-    // is graceful degradation: incompatible-shape input flips an incompatibleSchema flag and we silently
-    // skip. That's the correct behaviour for an unexpected format.
+    // Subsequent line parses fine — JSON.parse failure returns silently;
+    // the next valid line is still processed.
     const events = [...parse(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'after-bad' }), state)];
-    // Non-JSON skip is NOT permanent — JSON.parse failure returns silently; the next valid line is still processed.
     expect(events.length).toBeGreaterThan(0);
   });
 
@@ -269,7 +393,12 @@ describe('agy parseLine (makeAgyLineParser)', () => {
     });
     const parse = makeAgyLineParser();
     const state = baseState();
-    expect([...parse(line, state)].length).toBe(0);
+    // Lazy message_start still fires for the first MODEL line; the
+    // PLANNER_RESPONSE-with-RUNNING body is what gets skipped.
+    const events = [...parse(line, state)];
+    expect(events.length).toBe(1);
+    const obj = JSON.parse(new TextDecoder().decode(events[0]!)) as { event: { type: string } };
+    expect(obj.event.type).toBe('message_start');
   });
 });
 

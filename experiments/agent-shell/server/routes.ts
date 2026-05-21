@@ -417,12 +417,27 @@ export function buildRoutes(): Hono {
       const wantsReplay = c.req.query('replay') === 'true';
       return openSseChannel(c, {
         async onReady(ch) {
+          let count = 0;
           if (wantsReplay) {
             const historical = await readHistoricalAguiEvents(diskPath);
             for (const ev of historical) {
               if (ch.closed) break;
               await ch.send(ev);
+              count += 1;
             }
+          }
+          // Mirror the in-memory + VK branches: emit the
+          // `replay_complete` sentinel so the frontend flips out of
+          // replay mode. Without this, the SSE close triggers the
+          // browser's auto-reconnect → fresh `?replay=true` request →
+          // full re-replay → loop (~1s cadence). Fixes the released-
+          // session reload-loop bug.
+          if (!ch.closed) {
+            await ch.send({
+              type: 'Custom',
+              name: 'replay_complete',
+              value: { count },
+            });
           }
           // Synthetic terminal so the reducer ends in a stable ready state.
           if (!ch.closed) {

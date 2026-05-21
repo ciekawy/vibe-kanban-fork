@@ -192,6 +192,8 @@ export const __executorRegistryTestOnly = {
 export const SUPPORTED_EXECUTORS: ReadonlySet<ExecutorName> = new Set([
   'claude',
   'agy',
+  'codex',
+  'opencode',
 ]);
 
 export function isSupportedExecutor(value: unknown): value is ExecutorName {
